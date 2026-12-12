@@ -1,0 +1,340 @@
+<?php
+/** Zen Books (JnsChecks) Phases 1-3 manager. Money = integer cents. MyISAM. */
+class JnsChecksManager
+{
+    public static function now(): string { return (new DateTime('now', new DateTimeZone('America/New_York')))->format('Y-m-d H:i:s'); }
+    public static function today(): string { return (new DateTime('now', new DateTimeZone('America/New_York')))->format('Y-m-d'); }
+    public static function cents($v): int { $v = str_replace([',','$',' '], '', trim((string)$v)); if ($v===''||!is_numeric($v)) return 0; return (int)round(((float)$v)*100); }
+    public static function money(int $c): string { return ($c<0?'-$':'$') . number_format(abs($c)/100, 2); }
+    public static function esc($s): string { global $db; return $db->prepare_input((string)$s); }
+    private static function q(string $sql) { global $db; return $db->Execute($sql); }
+    private static function rows(string $sql): array { $r=self::q($sql); $o=[]; while(!$r->EOF){$o[]=$r->fields;$r->MoveNext();} return $o; }
+    private static function one(string $sql) { $r=self::rows($sql); return $r[0] ?? null; }
+    public static function dbQ(string $sql) { return self::q($sql); }
+    public static function dbRows(string $sql): array { return self::rows($sql); }
+    public static function dbOne(string $sql) { return self::one($sql); }
+    public static function validDate($d): bool { return is_string($d) && preg_match('/^\d{4}-\d{2}-\d{2}$/',$d) && strtotime($d)!==false; }
+
+    public static function ensureSchema(): void
+    {
+        $t = [
+        "CREATE TABLE IF NOT EXISTS jns_checks_bank_accounts (account_id INT AUTO_INCREMENT PRIMARY KEY, name VARCHAR(100) NOT NULL, bank_name VARCHAR(100) DEFAULT '', account_last4 VARCHAR(4) DEFAULT '', opening_balance_cents BIGINT NOT NULL DEFAULT 0, opening_date DATE NULL, next_check_number INT NOT NULL DEFAULT 1001, check_stock_format VARCHAR(30) NOT NULL DEFAULT 'voucher', align_x INT NOT NULL DEFAULT 0, align_y INT NOT NULL DEFAULT 0, active TINYINT NOT NULL DEFAULT 1, sort_order INT NOT NULL DEFAULT 0, date_added DATETIME NULL) ENGINE=MyISAM DEFAULT CHARSET=utf8mb4",
+        "CREATE TABLE IF NOT EXISTS jns_checks_vendors (vendor_id INT AUTO_INCREMENT PRIMARY KEY, name VARCHAR(150) NOT NULL, remit_name VARCHAR(150) DEFAULT '', address1 VARCHAR(150) DEFAULT '', address2 VARCHAR(150) DEFAULT '', city VARCHAR(100) DEFAULT '', state VARCHAR(50) DEFAULT '', postcode VARCHAR(20) DEFAULT '', country VARCHAR(100) DEFAULT 'United States', phone VARCHAR(50) DEFAULT '', email VARCHAR(150) DEFAULT '', account_number VARCHAR(100) DEFAULT '', default_terms_days INT NOT NULL DEFAULT 30, default_category VARCHAR(100) DEFAULT '', is_1099 TINYINT NOT NULL DEFAULT 0, tax_id_last4 VARCHAR(4) DEFAULT '', manufacturers_id INT NULL, notes TEXT, active TINYINT NOT NULL DEFAULT 1, date_added DATETIME NULL, last_modified DATETIME NULL, KEY idx_name (name)) ENGINE=MyISAM DEFAULT CHARSET=utf8mb4",
+        "CREATE TABLE IF NOT EXISTS jns_checks_bills (bill_id INT AUTO_INCREMENT PRIMARY KEY, vendor_id INT NOT NULL, invoice_number VARCHAR(100) NOT NULL, bill_date DATE NOT NULL, due_date DATE NULL, amount_cents BIGINT NOT NULL, amount_paid_cents BIGINT NOT NULL DEFAULT 0, status VARCHAR(20) NOT NULL DEFAULT 'open', memo VARCHAR(255) DEFAULT '', entered_by_admin_id INT NOT NULL DEFAULT 0, date_added DATETIME NULL, last_modified DATETIME NULL, UNIQUE KEY uq_vendor_invoice (vendor_id, invoice_number), KEY idx_status_due (status, due_date)) ENGINE=MyISAM DEFAULT CHARSET=utf8mb4",
+        "CREATE TABLE IF NOT EXISTS jns_checks_bill_lines (line_id INT AUTO_INCREMENT PRIMARY KEY, bill_id INT NOT NULL, description VARCHAR(255) DEFAULT '', category VARCHAR(100) DEFAULT '', amount_cents BIGINT NOT NULL DEFAULT 0, KEY idx_bill (bill_id)) ENGINE=MyISAM DEFAULT CHARSET=utf8mb4",
+        "CREATE TABLE IF NOT EXISTS jns_checks_bill_files (file_id INT AUTO_INCREMENT PRIMARY KEY, bill_id INT NOT NULL, original_filename VARCHAR(255) NOT NULL, stored_filename VARCHAR(255) NOT NULL, mime_type VARCHAR(100) DEFAULT '', file_size INT NOT NULL DEFAULT 0, sha256 VARCHAR(64) DEFAULT '', uploaded_by INT NOT NULL DEFAULT 0, uploaded_at DATETIME NULL, KEY idx_bill (bill_id)) ENGINE=MyISAM DEFAULT CHARSET=utf8mb4",
+        "CREATE TABLE IF NOT EXISTS jns_checks_payments (payment_id INT AUTO_INCREMENT PRIMARY KEY, account_id INT NOT NULL, vendor_id INT NOT NULL, payment_date DATE NOT NULL, method VARCHAR(20) NOT NULL DEFAULT 'check', check_number INT NULL, amount_cents BIGINT NOT NULL, memo VARCHAR(255) DEFAULT '', status VARCHAR(20) NOT NULL DEFAULT 'printed', cleared_date DATE NULL, reconciliation_id INT NULL, void_reason VARCHAR(255) DEFAULT '', voided_by INT NULL, voided_at DATETIME NULL, replaces_payment_id INT NULL, run_token VARCHAR(64) DEFAULT '', created_by_admin_id INT NOT NULL DEFAULT 0, date_added DATETIME NULL, UNIQUE KEY uq_account_check (account_id, check_number), KEY idx_vendor (vendor_id), KEY idx_run (run_token)) ENGINE=MyISAM DEFAULT CHARSET=utf8mb4",
+        "CREATE TABLE IF NOT EXISTS jns_checks_payment_allocations (allocation_id INT AUTO_INCREMENT PRIMARY KEY, payment_id INT NOT NULL, bill_id INT NOT NULL, amount_cents BIGINT NOT NULL, discount_cents BIGINT NOT NULL DEFAULT 0, KEY idx_payment (payment_id), KEY idx_bill (bill_id)) ENGINE=MyISAM DEFAULT CHARSET=utf8mb4",
+        "CREATE TABLE IF NOT EXISTS jns_checks_register_entries (entry_id INT AUTO_INCREMENT PRIMARY KEY, account_id INT NOT NULL, entry_date DATE NOT NULL, type VARCHAR(30) NOT NULL, payee_or_source VARCHAR(200) DEFAULT '', memo VARCHAR(255) DEFAULT '', amount_cents BIGINT NOT NULL, check_number INT NULL, payment_id INT NULL, source_ref VARCHAR(100) DEFAULT '', status VARCHAR(20) NOT NULL DEFAULT 'uncleared', cleared_date DATE NULL, reconciliation_id INT NULL, created_by_admin_id INT NOT NULL DEFAULT 0, date_added DATETIME NULL, KEY idx_account_date (account_id, entry_date), KEY idx_source (source_ref)) ENGINE=MyISAM DEFAULT CHARSET=utf8mb4",
+        "CREATE TABLE IF NOT EXISTS jns_checks_reconciliations (reconciliation_id INT AUTO_INCREMENT PRIMARY KEY, account_id INT NOT NULL, statement_date DATE NULL, statement_ending_balance_cents BIGINT NOT NULL DEFAULT 0, beginning_balance_cents BIGINT NOT NULL DEFAULT 0, cleared_total_cents BIGINT NOT NULL DEFAULT 0, outstanding_checks_cents BIGINT NOT NULL DEFAULT 0, outstanding_deposits_cents BIGINT NOT NULL DEFAULT 0, difference_cents BIGINT NOT NULL DEFAULT 0, status VARCHAR(20) NOT NULL DEFAULT 'in_progress', statement_file_id INT NULL, started_by INT NULL, completed_by INT NULL, completed_at DATETIME NULL, notes TEXT) ENGINE=MyISAM DEFAULT CHARSET=utf8mb4",
+        "CREATE TABLE IF NOT EXISTS jns_checks_statement_files (file_id INT AUTO_INCREMENT PRIMARY KEY, account_id INT NOT NULL, original_filename VARCHAR(255) DEFAULT '', stored_filename VARCHAR(255) DEFAULT '', file_type VARCHAR(10) DEFAULT '', file_size INT NOT NULL DEFAULT 0, sha256 VARCHAR(64) DEFAULT '', uploaded_by INT NULL, uploaded_at DATETIME NULL, period_start DATE NULL, period_end DATE NULL, ending_balance_cents BIGINT NULL, status VARCHAR(20) DEFAULT 'parsed') ENGINE=MyISAM DEFAULT CHARSET=utf8mb4",
+        "CREATE TABLE IF NOT EXISTS jns_checks_statement_lines (line_id INT AUTO_INCREMENT PRIMARY KEY, file_id INT NOT NULL, line_date DATE NULL, description VARCHAR(255) DEFAULT '', check_number INT NULL, amount_cents BIGINT NOT NULL DEFAULT 0, fitid VARCHAR(100) DEFAULT '', matched_entry_id INT NULL, match_status VARCHAR(20) DEFAULT 'unmatched', match_reason VARCHAR(255) DEFAULT '', KEY idx_file (file_id)) ENGINE=MyISAM DEFAULT CHARSET=utf8mb4",
+        "CREATE TABLE IF NOT EXISTS jns_checks_audit (audit_id INT AUTO_INCREMENT PRIMARY KEY, admin_id INT NOT NULL DEFAULT 0, admin_name VARCHAR(100) DEFAULT '', action VARCHAR(50) NOT NULL, entity_type VARCHAR(50) DEFAULT '', entity_id INT NOT NULL DEFAULT 0, detail TEXT, created_at DATETIME NULL, KEY idx_created (created_at)) ENGINE=MyISAM DEFAULT CHARSET=utf8mb4",
+        ];
+        foreach ($t as $sql) self::q($sql);
+
+        // ---- Phases 2-3 schema ----
+        $t2 = [
+        "CREATE TABLE IF NOT EXISTS jns_checks_settings (setting_key VARCHAR(120) PRIMARY KEY, setting_value TEXT) ENGINE=MyISAM DEFAULT CHARSET=utf8mb4",
+        "CREATE TABLE IF NOT EXISTS jns_checks_employees (employee_id INT AUTO_INCREMENT PRIMARY KEY, name VARCHAR(150) NOT NULL, address1 VARCHAR(150) DEFAULT '', address2 VARCHAR(150) DEFAULT '', city VARCHAR(100) DEFAULT '', state VARCHAR(50) DEFAULT '', postcode VARCHAR(20) DEFAULT '', hire_date DATE NULL, active TINYINT NOT NULL DEFAULT 1, pay_type VARCHAR(20) NOT NULL DEFAULT 'hourly', hourly_rate_cents BIGINT NOT NULL DEFAULT 0, salary_period_cents BIGINT NOT NULL DEFAULT 0, frequency VARCHAR(20) NOT NULL DEFAULT 'weekly', overtime_multiplier_bp INT NOT NULL DEFAULT 15000, overtime_threshold_x100 INT NOT NULL DEFAULT 4000, exempt TINYINT NOT NULL DEFAULT 0, w4_filing_status VARCHAR(20) NOT NULL DEFAULT 'single', w4_dependents_cents BIGINT NOT NULL DEFAULT 0, w4_other_income_cents BIGINT NOT NULL DEFAULT 0, w4_deductions_cents BIGINT NOT NULL DEFAULT 0, w4_extra_withholding_cents BIGINT NOT NULL DEFAULT 0, ssn_last4 VARCHAR(4) DEFAULT '', time_clock_employee_id INT NULL, notes TEXT, date_added DATETIME NULL, last_modified DATETIME NULL, KEY idx_active (active)) ENGINE=MyISAM DEFAULT CHARSET=utf8mb4",
+        "CREATE TABLE IF NOT EXISTS jns_checks_employee_recurring (recurring_id INT AUTO_INCREMENT PRIMARY KEY, employee_id INT NOT NULL, kind VARCHAR(20) NOT NULL, label VARCHAR(100) NOT NULL, taxable TINYINT NOT NULL DEFAULT 1, pre_tax TINYINT NOT NULL DEFAULT 0, calc_type VARCHAR(20) NOT NULL DEFAULT 'fixed', amount_cents BIGINT NOT NULL DEFAULT 0, percent_bp INT NOT NULL DEFAULT 0, cap_cents BIGINT NOT NULL DEFAULT 0, start_date DATE NULL, stop_date DATE NULL, active TINYINT NOT NULL DEFAULT 1, date_added DATETIME NULL, KEY idx_emp (employee_id)) ENGINE=MyISAM DEFAULT CHARSET=utf8mb4",
+        "CREATE TABLE IF NOT EXISTS jns_checks_pay_runs (run_id INT AUTO_INCREMENT PRIMARY KEY, account_id INT NOT NULL, period_start DATE NOT NULL, period_end DATE NOT NULL, pay_date DATE NOT NULL, frequency VARCHAR(20) NOT NULL DEFAULT 'weekly', status VARCHAR(20) NOT NULL DEFAULT 'draft', notes VARCHAR(255) DEFAULT '', created_by_admin_id INT NOT NULL DEFAULT 0, finalized_by INT NULL, finalized_at DATETIME NULL, void_reason VARCHAR(255) DEFAULT '', date_added DATETIME NULL, KEY idx_status (status)) ENGINE=MyISAM DEFAULT CHARSET=utf8mb4",
+        "CREATE TABLE IF NOT EXISTS jns_checks_pay_run_items (item_id INT AUTO_INCREMENT PRIMARY KEY, run_id INT NOT NULL, employee_id INT NOT NULL, hours_regular_x100 INT NOT NULL DEFAULT 0, hours_overtime_x100 INT NOT NULL DEFAULT 0, gross_cents BIGINT NOT NULL DEFAULT 0, pre_tax_deductions_cents BIGINT NOT NULL DEFAULT 0, taxable_wages_cents BIGINT NOT NULL DEFAULT 0, federal_tax_cents BIGINT NOT NULL DEFAULT 0, state_tax_cents BIGINT NOT NULL DEFAULT 0, ss_tax_cents BIGINT NOT NULL DEFAULT 0, ss_wages_cents BIGINT NOT NULL DEFAULT 0, medicare_tax_cents BIGINT NOT NULL DEFAULT 0, medicare_wages_cents BIGINT NOT NULL DEFAULT 0, post_tax_deductions_cents BIGINT NOT NULL DEFAULT 0, net_cents BIGINT NOT NULL DEFAULT 0, employer_ss_cents BIGINT NOT NULL DEFAULT 0, employer_medicare_cents BIGINT NOT NULL DEFAULT 0, employer_futa_cents BIGINT NOT NULL DEFAULT 0, employer_suta_cents BIGINT NOT NULL DEFAULT 0, ytd_gross_cents BIGINT NOT NULL DEFAULT 0, ytd_taxable_cents BIGINT NOT NULL DEFAULT 0, ytd_federal_cents BIGINT NOT NULL DEFAULT 0, ytd_ss_wages_cents BIGINT NOT NULL DEFAULT 0, ytd_ss_tax_cents BIGINT NOT NULL DEFAULT 0, ytd_medicare_wages_cents BIGINT NOT NULL DEFAULT 0, ytd_medicare_tax_cents BIGINT NOT NULL DEFAULT 0, ytd_state_cents BIGINT NOT NULL DEFAULT 0, ytd_net_cents BIGINT NOT NULL DEFAULT 0, check_number INT NULL, register_entry_id INT NULL, status VARCHAR(20) NOT NULL DEFAULT 'draft', void_reason VARCHAR(255) DEFAULT '', date_added DATETIME NULL, UNIQUE KEY uq_run_emp (run_id, employee_id), KEY idx_emp (employee_id)) ENGINE=MyISAM DEFAULT CHARSET=utf8mb4",
+        "CREATE TABLE IF NOT EXISTS jns_checks_pay_run_lines (line_id INT AUTO_INCREMENT PRIMARY KEY, item_id INT NOT NULL, kind VARCHAR(20) NOT NULL, label VARCHAR(100) NOT NULL, amount_cents BIGINT NOT NULL DEFAULT 0, taxable TINYINT NOT NULL DEFAULT 1, pre_tax TINYINT NOT NULL DEFAULT 0, hours_x100 INT NOT NULL DEFAULT 0, rate_cents BIGINT NOT NULL DEFAULT 0, sort_order INT NOT NULL DEFAULT 0, KEY idx_item (item_id)) ENGINE=MyISAM DEFAULT CHARSET=utf8mb4",
+        ];
+        foreach ($t2 as $sql) self::q($sql);
+        // additive columns on Phase 1 tables (idempotent)
+        $adds = [
+          ['jns_checks_reconciliations','reopen_reason',"VARCHAR(255) DEFAULT ''"],
+          ['jns_checks_reconciliations','reopened_by',"INT NULL"],
+          ['jns_checks_reconciliations','reopened_at',"DATETIME NULL"],
+          ['jns_checks_reconciliations','created_at',"DATETIME NULL"],
+          ['jns_checks_reconciliations','updated_at',"DATETIME NULL"],
+          ['jns_checks_statement_files','notes',"TEXT"],
+          ['jns_checks_statement_files','duplicate_lines_skipped',"INT NOT NULL DEFAULT 0"],
+          ['jns_checks_statement_lines','match_score',"INT NOT NULL DEFAULT 0"],
+          ['jns_checks_statement_lines','ignore_reason',"VARCHAR(255) DEFAULT ''"],
+          ['jns_checks_statement_lines','created_entry_id',"INT NULL"],
+          ['jns_checks_statement_lines','duplicate_flag',"TINYINT NOT NULL DEFAULT 0"],
+          ['jns_checks_statement_lines','account_id',"INT NOT NULL DEFAULT 0"],
+        ];
+        foreach ($adds as [$tbl,$col,$def]) {
+            $exists = self::one("SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='$tbl' AND COLUMN_NAME='$col'");
+            if (!$exists) self::q("ALTER TABLE $tbl ADD COLUMN $col $def");
+        }
+        // settings seeds (tax figures are ESTIMATES - verify with your accountant / IRS Pub 15-T)
+        $seeds = [
+          'statement_retention_months' => '24',
+          'tax_ss_rate_bp' => '620', 'tax_ss_wage_base_cents' => '17610000',
+          'tax_medicare_rate_bp' => '145', 'tax_medicare_additional_rate_bp' => '90', 'tax_medicare_additional_threshold_cents' => '20000000',
+          'tax_futa_rate_bp' => '60', 'tax_futa_wage_base_cents' => '700000',
+          'tax_suta_rate_bp' => '270', 'tax_suta_wage_base_cents' => '700000',
+          'tax_state_rate_bp' => '0',
+          'tax_std_deduction_single_cents' => '1500000', 'tax_std_deduction_married_cents' => '3000000', 'tax_std_deduction_head_cents' => '2250000',
+          'tax_federal_brackets_json' => json_encode([
+            'single'=>[[1192500,1000],[4847500,1200],[10335000,2200],[19730000,2400],[25052500,3200],[62635000,3500],[null,3700]],
+            'married'=>[[2385000,1000],[9695000,1200],[20670000,2200],[39460000,2400],[50105000,3200],[75160000,3500],[null,3700]],
+            'head'=>[[1700000,1000],[6485000,1200],[10335000,2200],[19730000,2400],[25050000,3200],[62635000,3500],[null,3700]],
+          ]),
+        ];
+        foreach ($seeds as $k=>$v) self::q("INSERT IGNORE INTO jns_checks_settings (setting_key, setting_value) VALUES ('".self::esc($k)."','".self::esc($v)."')");
+        // Hidden config group 908
+        self::q("INSERT IGNORE INTO configuration_group (configuration_group_id, configuration_group_title, configuration_group_description, sort_order, visible) VALUES (908, 'Zen Books', 'Zen Books checks and bank settings', 908, 0)");
+        $defs = [
+            ['JNS_CHECKS_ALLOWED_PROFILES','1','Admin profile ids allowed to print/void/reconcile (comma list)'],
+            ['JNS_CHECKS_SIGNATURE_ENABLED','0','Print signature image on checks (1=yes, 0=hand-sign)'],
+            ['JNS_CHECKS_SIGNATURE_FILE','','Signature image stored filename (outside web root)'],
+            ['JNS_CHECKS_DEFAULT_ACCOUNT_ID','0','Default bank account id'],
+            ['JNS_CHECKS_STATEMENT_RETENTION_MONTHS','24','Statement retention months (0=keep forever)'],
+        ];
+        foreach ($defs as $d) {
+            self::q("INSERT IGNORE INTO configuration (configuration_title, configuration_key, configuration_value, configuration_description, configuration_group_id, sort_order, date_added) VALUES ('".self::esc($d[0])."','".$d[0]."','".self::esc($d[1])."','".self::esc($d[2])."',908,0,NOW())");
+        }
+        if (!self::one("SELECT account_id FROM jns_checks_bank_accounts LIMIT 1")) {
+            self::q("INSERT INTO jns_checks_bank_accounts (name,bank_name,opening_balance_cents,opening_date,next_check_number,date_added) VALUES ('Operating','',0,'".self::today()."',1001,NOW())");
+        }
+    }
+
+    public static function setting(string $k, string $def=''): string {
+        if (defined($k)) return (string)constant($k);
+        $r = self::one("SELECT configuration_value FROM configuration WHERE configuration_key='".self::esc($k)."'");
+        return $r ? (string)$r['configuration_value'] : $def;
+    }
+    public static function setSetting(string $k, string $v): void {
+        self::q("UPDATE configuration SET configuration_value='".self::esc($v)."', last_modified=NOW() WHERE configuration_key='".self::esc($k)."'");
+    }
+    public static function zbSetting(string $k, string $def=''): string {
+        $r=self::one("SELECT setting_value FROM jns_checks_settings WHERE setting_key='".self::esc($k)."'");
+        return $r ? (string)$r['setting_value'] : $def;
+    }
+    public static function setZbSetting(string $k, string $v): void {
+        self::q("INSERT INTO jns_checks_settings (setting_key,setting_value) VALUES ('".self::esc($k)."','".self::esc($v)."') ON DUPLICATE KEY UPDATE setting_value='".self::esc($v)."'");
+    }
+    public static function currentAdmin(): array {
+        $id = (int)($_SESSION['admin_id'] ?? 0);
+        $r = $id ? self::one("SELECT admin_id, admin_name, admin_profile FROM admin WHERE admin_id=$id") : null;
+        return $r ? ['id'=>(int)$r['admin_id'],'name'=>(string)$r['admin_name'],'profile'=>(int)$r['admin_profile']] : ['id'=>0,'name'=>'','profile'=>0];
+    }
+    public static function canMoney(): bool {
+        $allowed = array_map('intval', array_filter(array_map('trim', explode(',', self::setting('JNS_CHECKS_ALLOWED_PROFILES','1')))));
+        return in_array(self::currentAdmin()['profile'], $allowed, true);
+    }
+    public static function audit(string $action, string $type, int $id, array $detail=[]): void {
+        $a = self::currentAdmin();
+        self::q("INSERT INTO jns_checks_audit (admin_id,admin_name,action,entity_type,entity_id,detail,created_at) VALUES (".$a['id'].",'".self::esc($a['name'])."','".self::esc($action)."','".self::esc($type)."',$id,'".self::esc(json_encode($detail))."',NOW())");
+    }
+    public static function privateDir(string $sub=''): string {
+        $base = dirname(rtrim(DIR_FS_CATALOG,'/')) . '/private/jns_checks';
+        $dir = $sub ? $base.'/'.$sub : $base;
+        if (!is_dir($dir)) @mkdir($dir, 0750, true);
+        return $dir;
+    }
+
+    // Vendors / accounts / bills
+    public static function accounts(): array { return self::rows("SELECT * FROM jns_checks_bank_accounts WHERE active=1 ORDER BY sort_order, account_id"); }
+    public static function account(int $id) { return self::one("SELECT * FROM jns_checks_bank_accounts WHERE account_id=$id"); }
+    public static function vendors(): array { return self::rows("SELECT v.*, COALESCE(SUM(CASE WHEN b.status IN ('open','partial') THEN b.amount_cents-b.amount_paid_cents ELSE 0 END),0) AS open_cents FROM jns_checks_vendors v LEFT JOIN jns_checks_bills b ON b.vendor_id=v.vendor_id WHERE v.active=1 GROUP BY v.vendor_id ORDER BY v.name"); }
+    public static function vendor(int $id) { return self::one("SELECT * FROM jns_checks_vendors WHERE vendor_id=$id"); }
+    public static function addVendor(array $d): int {
+        global $db;
+        self::q("INSERT INTO jns_checks_vendors (name,remit_name,address1,address2,city,state,postcode,phone,email,account_number,default_terms_days,default_category,is_1099,notes,date_added,last_modified) VALUES ('".self::esc($d['name'])."','".self::esc($d['remit_name']??'')."','".self::esc($d['address1']??'')."','".self::esc($d['address2']??'')."','".self::esc($d['city']??'')."','".self::esc($d['state']??'')."','".self::esc($d['postcode']??'')."','".self::esc($d['phone']??'')."','".self::esc($d['email']??'')."','".self::esc($d['account_number']??'')."',".max(0,(int)($d['default_terms_days']??30)).",'".self::esc($d['default_category']??'')."',".(!empty($d['is_1099'])?1:0).",'".self::esc($d['notes']??'')."',NOW(),NOW())");
+        $id = (int)$db->Insert_ID(); self::audit('vendor_create','vendor',$id,['name'=>$d['name']]); return $id;
+    }
+    public static function bills(string $status=''): array {
+        $w = $status ? "WHERE b.status='".self::esc($status)."'" : '';
+        return self::rows("SELECT b.*, v.name AS vendor_name, (b.amount_cents-b.amount_paid_cents) AS balance_cents FROM jns_checks_bills b JOIN jns_checks_vendors v ON v.vendor_id=b.vendor_id $w ORDER BY b.due_date, b.bill_id");
+    }
+    public static function openBills(): array { return self::rows("SELECT b.*, v.name AS vendor_name, v.account_number, (b.amount_cents-b.amount_paid_cents) AS balance_cents FROM jns_checks_bills b JOIN jns_checks_vendors v ON v.vendor_id=b.vendor_id WHERE b.status IN ('open','partial') ORDER BY v.name, b.due_date, b.bill_id"); }
+    public static function bill(int $id) { return self::one("SELECT b.*, v.name AS vendor_name FROM jns_checks_bills b JOIN jns_checks_vendors v ON v.vendor_id=b.vendor_id WHERE b.bill_id=$id"); }
+    /** Returns [bill_id, error] */
+    public static function addBill(array $d): array {
+        global $db;
+        $vid=(int)$d['vendor_id']; $inv=trim((string)$d['invoice_number']);
+        if ($vid<=0 || $inv==='') return [0,'Vendor and invoice number are required.'];
+        $dup = self::one("SELECT bill_id FROM jns_checks_bills WHERE vendor_id=$vid AND invoice_number='".self::esc($inv)."'");
+        if ($dup) return [0,'Duplicate bill: this vendor already has invoice '.$inv.' (bill #'.$dup['bill_id'].'). Hard stop — not entered.'];
+        $amt = self::cents($d['amount']);
+        if ($amt===0) return [0,'Enter a bill amount (negative for a credit memo).'];
+        $billDate = preg_match('/^\d{4}-\d{2}-\d{2}$/',$d['bill_date']??'') ? $d['bill_date'] : self::today();
+        $due = preg_match('/^\d{4}-\d{2}-\d{2}$/',$d['due_date']??'') ? $d['due_date'] : null;
+        if (!$due) { $v=self::vendor($vid); $due=(new DateTime($billDate))->modify('+'.max(0,(int)($v['default_terms_days']??30)).' days')->format('Y-m-d'); }
+        self::q("INSERT INTO jns_checks_bills (vendor_id,invoice_number,bill_date,due_date,amount_cents,status,memo,entered_by_admin_id,date_added,last_modified) VALUES ($vid,'".self::esc($inv)."','$billDate','$due',$amt,'open','".self::esc($d['memo']??'')."',".self::currentAdmin()['id'].",NOW(),NOW())");
+        $id=(int)$db->Insert_ID();
+        if (!empty($d['line_description']) || !empty($d['category'])) {
+            self::q("INSERT INTO jns_checks_bill_lines (bill_id,description,category,amount_cents) VALUES ($id,'".self::esc($d['line_description']??'')."','".self::esc($d['category']??'')."',$amt)");
+        }
+        self::audit('bill_create','bill',$id,['vendor_id'=>$vid,'invoice'=>$inv,'amount_cents'=>$amt]);
+        return [$id,''];
+    }
+    public static function attachBillFile(int $billId, array $file): string {
+        if (empty($file['tmp_name']) || !is_uploaded_file($file['tmp_name'])) return '';
+        $ext = strtolower(pathinfo($file['name']??'', PATHINFO_EXTENSION));
+        if (!in_array($ext,['pdf','jpg','jpeg','png'],true)) return 'Bill file must be PDF, JPG or PNG.';
+        if (($file['size']??0) > 20*1024*1024) return 'Bill file too large (20MB max).';
+        $stored = bin2hex(random_bytes(16)).'.'.$ext;
+        $dest = self::privateDir('bills').'/'.$stored;
+        if (!move_uploaded_file($file['tmp_name'],$dest)) return 'Could not store bill file.';
+        @chmod($dest,0640);
+        self::q("INSERT INTO jns_checks_bill_files (bill_id,original_filename,stored_filename,mime_type,file_size,sha256,uploaded_by,uploaded_at) VALUES ($billId,'".self::esc($file['name'])."','$stored','".self::esc($file['type']??'')."',".(int)$file['size'].",'".hash_file('sha256',$dest)."',".self::currentAdmin()['id'].",NOW())");
+        self::audit('bill_file_upload','bill',$billId,['file'=>$file['name']]);
+        return '';
+    }
+    public static function billFiles(int $billId): array { return self::rows("SELECT * FROM jns_checks_bill_files WHERE bill_id=$billId ORDER BY file_id"); }
+    public static function billFile(int $fileId) { return self::one("SELECT * FROM jns_checks_bill_files WHERE file_id=$fileId"); }
+
+    public static function refreshBill(int $billId): void {
+        $r = self::one("SELECT COALESCE(SUM(a.amount_cents+a.discount_cents),0) AS paid FROM jns_checks_payment_allocations a JOIN jns_checks_payments p ON p.payment_id=a.payment_id WHERE a.bill_id=$billId AND p.status<>'void'");
+        $b = self::one("SELECT amount_cents, status FROM jns_checks_bills WHERE bill_id=$billId");
+        if (!$b || $b['status']==='void') return;
+        $paid=(int)$r['paid']; $amt=(int)$b['amount_cents'];
+        $status = ($paid>=$amt && $amt>0) || ($amt<0 && $paid<=$amt) ? 'paid' : ($paid!==0 ? 'partial' : 'open');
+        // credit fully applied: allocations negative summing to amount
+        if ($amt<0 && $paid===$amt) $status='paid';
+        self::q("UPDATE jns_checks_bills SET amount_paid_cents=$paid, status='$status', last_modified=NOW() WHERE bill_id=$billId");
+    }
+
+    /**
+     * Pay run. $items: [bill_id => ['pay'=>cents,'discount'=>cents]]
+     * Returns [payment_ids, error]
+     */
+    public static function payRun(int $accountId, string $date, int $startCheck, array $items, string $runToken, string $method='check'): array {
+        global $db;
+        if (!self::canMoney()) return [[],'Your admin profile is not allowed to print/pay checks.'];
+        $existing = self::rows("SELECT payment_id FROM jns_checks_payments WHERE run_token='".self::esc($runToken)."' AND run_token<>''");
+        if ($existing) return [array_map(fn($r)=>(int)$r['payment_id'],$existing),'']; // idempotent double-submit
+        // group by vendor
+        $byVendor=[];
+        foreach ($items as $billId=>$it) {
+            $pay=(int)$it['pay']; $disc=(int)($it['discount']??0);
+            if ($pay===0 && $disc===0) continue;
+            $b=self::bill((int)$billId); if (!$b) return [[],'Bill #'.$billId.' not found.'];
+            $bal=(int)$b['amount_cents']-(int)$b['amount_paid_cents'];
+            if ($bal>0 && $pay+$disc>$bal) return [[],'Payment exceeds balance on invoice '.$b['invoice_number'].'.'];
+            if ($bal<0 && $pay<$bal) return [[],'Credit applied exceeds credit on invoice '.$b['invoice_number'].'.'];
+            $byVendor[(int)$b['vendor_id']][]=['bill'=>$b,'pay'=>$pay,'discount'=>$disc];
+        }
+        if (!$byVendor) return [[],'Select at least one bill to pay.'];
+        $acct=self::account($accountId); if (!$acct) return [[],'Pick a bank account.'];
+        $checkNo=$startCheck;
+        // validate check numbers free
+        if ($method==='check') {
+            foreach ($byVendor as $vid=>$lines) {
+                $total=array_sum(array_column($lines,'pay'));
+                if ($total<=0) return [[],'Check total for a vendor is zero or negative — carry the credit forward instead.'];
+                $used=self::one("SELECT payment_id FROM jns_checks_payments WHERE account_id=$accountId AND check_number=$checkNo");
+                if (!$used) $used=self::one("SELECT entry_id AS payment_id FROM jns_checks_register_entries WHERE account_id=$accountId AND check_number=$checkNo");
+                if ($used) return [[],'Check number '.$checkNo.' was already used (never reused). Pick the next number on your stock.'];
+                $checkNo++;
+            }
+        }
+        $checkNo=$startCheck; $paymentIds=[];
+        foreach ($byVendor as $vid=>$lines) {
+            $total=array_sum(array_column($lines,'pay'));
+            $v=self::vendor($vid);
+            $memo = !empty($v['account_number']) ? 'Acct #'.$v['account_number'] : '';
+            $cn = $method==='check' ? $checkNo : 'NULL';
+            self::q("INSERT INTO jns_checks_payments (account_id,vendor_id,payment_date,method,check_number,amount_cents,memo,status,run_token,created_by_admin_id,date_added) VALUES ($accountId,$vid,'".self::esc($date)."','".self::esc($method)."',$cn,$total,'".self::esc($memo)."','".($method==='check'?'printed':'recorded')."','".self::esc($runToken)."',".self::currentAdmin()['id'].",NOW())");
+            $pid=(int)$db->Insert_ID(); $paymentIds[]=$pid;
+            foreach ($lines as $l) {
+                self::q("INSERT INTO jns_checks_payment_allocations (payment_id,bill_id,amount_cents,discount_cents) VALUES ($pid,".(int)$l['bill']['bill_id'].",".$l['pay'].",".$l['discount'].")");
+                self::refreshBill((int)$l['bill']['bill_id']);
+            }
+            self::q("INSERT INTO jns_checks_register_entries (account_id,entry_date,type,payee_or_source,memo,amount_cents,check_number,payment_id,status,created_by_admin_id,date_added) VALUES ($accountId,'".self::esc($date)."','".($method==='check'?'check':'withdrawal')."','".self::esc($v['remit_name']?:$v['name'])."','".self::esc($memo)."',".(-$total).",$cn,$pid,'uncleared',".self::currentAdmin()['id'].",NOW())");
+            self::audit($method==='check'?'check_print':'payment_record','payment',$pid,['vendor_id'=>$vid,'check_number'=>$method==='check'?$checkNo:null,'amount_cents'=>$total]);
+            if ($method==='check') $checkNo++;
+        }
+        if ($method==='check') self::q("UPDATE jns_checks_bank_accounts SET next_check_number=".max((int)$acct['next_check_number'],$checkNo)." WHERE account_id=$accountId");
+        return [$paymentIds,''];
+    }
+
+    public static function payment(int $id) { return self::one("SELECT p.*, v.name AS vendor_name, v.remit_name, v.address1, v.address2, v.city, v.state, v.postcode, v.account_number FROM jns_checks_payments p JOIN jns_checks_vendors v ON v.vendor_id=p.vendor_id WHERE p.payment_id=$id"); }
+    public static function payments(array $ids): array { if(!$ids) return []; return self::rows("SELECT p.*, v.name AS vendor_name, v.remit_name, v.address1, v.address2, v.city, v.state, v.postcode, v.account_number FROM jns_checks_payments p JOIN jns_checks_vendors v ON v.vendor_id=p.vendor_id WHERE p.payment_id IN (".implode(',',array_map('intval',$ids)).") ORDER BY p.check_number, p.payment_id"); }
+    public static function allocations(int $paymentId): array { return self::rows("SELECT a.*, b.invoice_number, b.bill_date, b.amount_cents AS bill_amount FROM jns_checks_payment_allocations a JOIN jns_checks_bills b ON b.bill_id=a.bill_id WHERE a.payment_id=$paymentId ORDER BY b.bill_date"); }
+
+    public static function voidPayment(int $paymentId, string $reason): string {
+        if (!self::canMoney()) return 'Your admin profile is not allowed to void checks.';
+        if (trim($reason)==='') return 'A void reason is required.';
+        $p=self::payment($paymentId); if (!$p) return 'Payment not found.';
+        if ($p['status']==='void') return 'Already void.';
+        $entry=self::one("SELECT * FROM jns_checks_register_entries WHERE payment_id=$paymentId ORDER BY entry_id DESC LIMIT 1");
+        if ($entry && $entry['reconciliation_id']) {
+            $rec=self::one("SELECT status FROM jns_checks_reconciliations WHERE reconciliation_id=".(int)$entry['reconciliation_id']);
+            if ($rec && $rec['status']==='balanced') return 'This check cleared a finalized reconciliation — reopen that reconciliation first.';
+        }
+        if ($p['status']==='cleared') return 'This check is cleared — reopen its reconciliation first.';
+        self::q("UPDATE jns_checks_payments SET status='void', void_reason='".self::esc($reason)."', voided_by=".self::currentAdmin()['id'].", voided_at=NOW() WHERE payment_id=$paymentId");
+        self::q("UPDATE jns_checks_register_entries SET status='void', reconciliation_id=NULL WHERE payment_id=$paymentId");
+        foreach (self::allocations($paymentId) as $a) self::refreshBill((int)$a['bill_id']);
+        self::audit('check_void','payment',$paymentId,['check_number'=>$p['check_number'],'amount_cents'=>(int)$p['amount_cents'],'reason'=>$reason]);
+        return '';
+    }
+    /** Void + reissue same allocations with next check number. Returns [new_id,error] */
+    public static function reissuePayment(int $paymentId, string $reason='Reprint'): array {
+        global $db;
+        $p=self::payment($paymentId); if (!$p) return [0,'Payment not found.'];
+        $allocs=self::allocations($paymentId);
+        $err=self::voidPayment($paymentId,$reason); if ($err) return [0,$err];
+        $acct=self::account((int)$p['account_id']);
+        $items=[]; foreach($allocs as $a) $items[(int)$a['bill_id']]=['pay'=>(int)$a['amount_cents'],'discount'=>(int)$a['discount_cents']];
+        [$ids,$err2]=self::payRun((int)$p['account_id'], self::today(), (int)$acct['next_check_number'], $items, bin2hex(random_bytes(8)), 'check');
+        if ($err2 || !$ids) return [0,$err2?:'Reissue failed.'];
+        self::q("UPDATE jns_checks_payments SET replaces_payment_id=$paymentId WHERE payment_id=".$ids[0]);
+        self::audit('check_reprint','payment',$ids[0],['replaces'=>$paymentId]);
+        return [$ids[0],''];
+    }
+
+    // Register
+    public static function register(int $accountId): array {
+        $acct=self::account($accountId); $bal=(int)($acct['opening_balance_cents']??0);
+        $rows=self::rows("SELECT * FROM jns_checks_register_entries WHERE account_id=$accountId ORDER BY entry_date, entry_id");
+        foreach ($rows as &$r) { if ($r['status']!=='void') $bal+=(int)$r['amount_cents']; $r['balance_cents']=$bal; }
+        return $rows;
+    }
+    public static function balance(int $accountId): int {
+        $acct=self::account($accountId);
+        $r=self::one("SELECT COALESCE(SUM(amount_cents),0) AS s FROM jns_checks_register_entries WHERE account_id=$accountId AND status<>'void'");
+        return (int)($acct['opening_balance_cents']??0)+(int)$r['s'];
+    }
+    public static function addRegisterEntry(int $accountId,string $date,string $type,string $payee,string $memo,int $signedCents,string $sourceRef=''): int {
+        global $db;
+        self::q("INSERT INTO jns_checks_register_entries (account_id,entry_date,type,payee_or_source,memo,amount_cents,source_ref,status,created_by_admin_id,date_added) VALUES ($accountId,'".self::esc($date)."','".self::esc($type)."','".self::esc($payee)."','".self::esc($memo)."',$signedCents,'".self::esc($sourceRef)."','uncleared',".self::currentAdmin()['id'].",NOW())");
+        $id=(int)$db->Insert_ID(); self::audit('register_add','register_entry',$id,['type'=>$type,'amount_cents'=>$signedCents]); return $id;
+    }
+    /** Suggested deposits from store/POS orders, grouped by day, not yet posted. */
+    public static function depositSuggestions(int $days=14): array {
+        $since=(new DateTime(self::today()))->modify('-'.$days.' days')->format('Y-m-d');
+        try {
+            $rows=self::rows("SELECT DATE(date_purchased) AS d, COUNT(*) AS n, COALESCE(SUM(order_total),0) AS total FROM orders WHERE date_purchased>='$since 00:00:00' AND orders_status NOT IN (8) GROUP BY DATE(date_purchased) ORDER BY d DESC");
+        } catch (Exception $e) { return []; }
+        $out=[];
+        foreach($rows as $r){
+            $ref='orders-'.$r['d'];
+            if (self::one("SELECT entry_id FROM jns_checks_register_entries WHERE source_ref='".self::esc($ref)."' AND status<>'void'")) continue;
+            $out[]=['date'=>$r['d'],'orders'=>(int)$r['n'],'cents'=>(int)round(((float)$r['total'])*100),'ref'=>$ref];
+        }
+        return $out;
+    }
+    public static function auditLog(int $limit=100): array { return self::rows("SELECT * FROM jns_checks_audit ORDER BY audit_id DESC LIMIT ".max(1,$limit)); }
+    public static function dashboard(): array {
+        $open=self::one("SELECT COALESCE(SUM(amount_cents-amount_paid_cents),0) AS s, COUNT(*) AS n FROM jns_checks_bills WHERE status IN ('open','partial')");
+        $week=(new DateTime(self::today()))->modify('+7 days')->format('Y-m-d');
+        $due=self::one("SELECT COALESCE(SUM(amount_cents-amount_paid_cents),0) AS s FROM jns_checks_bills WHERE status IN ('open','partial') AND due_date<='$week'");
+        $out=self::one("SELECT COUNT(*) AS n, COALESCE(SUM(amount_cents),0) AS s FROM jns_checks_payments WHERE method='check' AND status='printed'");
+        return ['open_cents'=>(int)$open['s'],'open_n'=>(int)$open['n'],'due_week_cents'=>(int)$due['s'],'outstanding_n'=>(int)$out['n'],'outstanding_cents'=>(int)$out['s']];
+    }
+
+    public static function amountInWords(int $cents): string {
+        $dollars=intdiv(abs($cents),100); $c=abs($cents)%100;
+        $words=self::numberWords($dollars);
+        return ucfirst($words).' and '.str_pad((string)$c,2,'0',STR_PAD_LEFT).'/100';
+    }
+    private static function numberWords(int $n): string {
+        if ($n===0) return 'zero';
+        $ones=['','one','two','three','four','five','six','seven','eight','nine','ten','eleven','twelve','thirteen','fourteen','fifteen','sixteen','seventeen','eighteen','nineteen'];
+        $tens=['','','twenty','thirty','forty','fifty','sixty','seventy','eighty','ninety'];
+        $scales=[[1000000000,'billion'],[1000000,'million'],[1000,'thousand'],[100,'hundred']];
+        foreach($scales as [$v,$name]){ if($n>=$v){ $q=intdiv($n,$v); $r=$n%$v; return self::numberWords($q).' '.$name.($r?' '.self::numberWords($r):''); } }
+        if ($n>=20){ $q=intdiv($n,10); $r=$n%10; return $tens[$q].($r?'-'.$ones[$r]:''); }
+        return $ones[$n];
+    }
+}

@@ -1,0 +1,27 @@
+# Zen Books — instructions
+Tools > Zen Books. Dashboard: bank available balance + store profit
+(month/last month/YTD) side by side; labor profit stays separate.
+1. Vendors: add each vendor once (remit name/address, your account # with them, terms, 1099 flag).
+2. Bills: enter invoice #, amount, dates; attach the bill PDF/photo if you have it.
+   Same vendor + invoice # twice is blocked. Credit memo = negative amount.
+3. Pay Bills: type the amount to pay per bill (blank = skip, less = partial),
+   pick account, starting check number, date, and check style. Record & Print,
+   open the PDF, load stock, print at 100% / Actual size.
+4. Register: every check/deposit/fee with running balance. Void needs a reason
+   and reopens the bills; Reprint voids and reissues with a new number.
+   Confirm suggested deposits only after adjusting to the real bank deposit.
+5. Reconcile: upload the bank CSV/OFX/QFX statement (PDF stored only), review
+   match suggestions (confirm/reject/add/ignore — nothing auto-clears), tick
+   cleared items, difference must be $0.00 to finalize. Save/resume anytime;
+   reopening a finalized month needs a reason and is audited.
+6. Reports: AP aging, vendor history, 1099 totals, outstanding checks,
+   reconciliation history, CSV exports for your accountant (audited downloads).
+7. Payroll: add employees (own names, W-4, rate/salary, frequency, overtime),
+   recurring earnings/deductions, create a pay run, import Time Clock hours or
+   type them, add bonus/commission, review gross-to-net + tax liability,
+   finalize to issue payroll checks with pay stubs. Federal withholding is an
+   ESTIMATE — verify tax settings with your accountant / IRS Pub 15-T.
+8. Settings: allowed profiles, signature on/off, opening balance, next check
+   number, default check style + per-style alignment offsets/tests, statement
+   retention months, payroll tax settings/brackets.
+Blank check stock is cash — keep it locked up.
