@@ -312,8 +312,7 @@ $tabs=['dashboard'=>'Dashboard','bills'=>'Bills','pay'=>'Pay Bills','vendors'=>'
 $tabOn=in_array($view,['statement'],true)?'reconcile':(in_array($view,['payroll_run'],true)?'payroll':$view);
 ?>
 <!doctype html><html <?php echo HTML_PARAMS; ?>><head>
-<meta charset="<?php echo CHARSET; ?>"><title>Zen Books</title>
-<link rel="stylesheet" href="includes/stylesheet.css">
+<?php require DIR_WS_INCLUDES . 'admin_html_head.php'; ?>
 <style>.zb-wrap{padding:16px;max-width:1150px}.zb-tabs a{display:inline-block;padding:8px 14px;margin:0 4px 10px 0;background:#17365d;color:#fff;border-radius:999px;text-decoration:none}.zb-tabs a.on{background:#c0392b}.zb-card{border:1px solid #ccc;border-radius:10px;padding:14px;margin:10px 0;background:#fff}.zb-wrap table{width:100%;border-collapse:collapse}.zb-wrap th,.zb-wrap td{padding:7px;border-bottom:1px solid #e5e5e5;text-align:left}.zb-wrap .r{text-align:right}.zb-big{font-size:26px;font-weight:700}.void td{text-decoration:line-through;color:#888}</style>
 </head><body>
 <?php require DIR_WS_INCLUDES . 'header.php'; ?>
@@ -355,7 +354,7 @@ $tabOn=in_array($view,['statement'],true)?'reconcile':(in_array($view,['payroll_
 <tr><td>Less payroll cost, finalized runs (<?php echo $sp['payroll_runs_n']; ?> runs, gross + employer taxes)</td><td class="r">−<?php echo JnsChecksManager::money($sp['payroll_cost_cents']); ?></td></tr>
 <tr><td><strong>Net store profit</strong></td><td class="r"><span class="zb-big"><?php echo JnsChecksManager::money($sp['net_store_profit_cents']); ?></span></td></tr>
 </table>
-<p><small><strong>Labor is separate:</strong> installation labor profit is separate from store profit (store keeps only its markup) and is
+<p><small><strong>Labor is separate:</strong> installation labor profit goes to the installers (store keeps only its markup) and is
 <strong>never</strong> combined into store profit. Orders do not reliably split labor from materials
 (INST- model lines this period: <?php echo $sp['inst_model_lines_n']; ?> lines, <?php echo JnsChecksManager::money($sp['inst_model_revenue_cents']); ?>,
 which mixes install labor with disposal/tack-strip), so no labor amount is guessed out above — if install jobs were billed
@@ -561,7 +560,7 @@ document.querySelectorAll('.zb-tick').forEach(function(b){b.addEventListener('ch
 <div class="zb-card"><h3>Upload bank statement (CSV / OFX / QFX / PDF)</h3>
 <form method="post" enctype="multipart/form-data"><?php echo $tokenField; ?><input type="hidden" name="zb_action" value="statement_upload"><input type="hidden" name="account_id" value="<?php echo $accountId; ?>">
 <input type="file" name="statement_file" accept=".csv,.ofx,.qfx,.pdf" required> <button>Upload statement</button>
-<small>Download from your bank's online banking (the same file you used to upload to QuickBooks). CSV asks which columns are which the first time, then remembers. PDF is stored for records only, not parsed. Files are stored outside the web root; downloads are audited.</small></form>
+<small>Download from your bank's online banking (the same kind of file you would upload to QuickBooks). CSV asks which columns are which the first time, then remembers. PDF is stored for records only, not parsed. Files are stored outside the web root; downloads are audited.</small></form>
 <table><tr><th>#</th><th>File</th><th>Type</th><th>Period</th><th class="r">Ending</th><th>Lines</th><th>Status</th><th></th></tr>
 <?php foreach(JnsChecksRecon::statementFiles($accountId) as $f): ?>
 <tr><td><?php echo (int)$f['file_id']; ?></td><td><?php echo zb_e($f['original_filename']); ?><br><small><?php echo zb_e($f['notes']); ?></small></td>
