@@ -79,7 +79,8 @@ if (in_array($view,['check_pdf','align_pdf','bill_file','statement_file','csv','
         readfile($path); exit;
     }
     $ids=array_filter(array_map('intval',explode(',',(string)($_GET['ids']??''))));
-    $payments=JnsChecksManager::payments($ids);
+    $payments=array_values(array_filter(JnsChecksManager::payments($ids),fn($p)=>$p['method']==='check' && $p['status']!=='void'));
+    if (!$payments) { echo 'No printable check found — voided checks cannot be reprinted. Void & reissue from the Register instead.'; exit; }
     foreach($payments as $p) JnsChecksManager::audit('check_pdf','payment',(int)$p['payment_id'],['check_number'=>$p['check_number'],'signature'=>JnsChecksManager::setting('JNS_CHECKS_SIGNATURE_ENABLED','0')]);
     header('Content-Type: application/pdf'); header('Content-Disposition: inline; filename="zen-books-checks.pdf"');
     echo JnsChecksPdf::render($payments, $_GET['style']??null); exit;
@@ -467,7 +468,7 @@ Method <select name="method"><option value="check">Check (print)</option><option
 <form method="get" target="_blank" style="display:inline"><input type="hidden" name="cmd" value="jns_checks"><input type="hidden" name="view" value="check_pdf"><input type="hidden" name="ids" value="<?php echo implode(',',$ids); ?>">
 Check style <select name="style"><?php foreach(JnsChecksPdf::styles() as $sk=>$sl): ?><option value="<?php echo $sk; ?>" <?php echo JnsChecksPdf::validStyle($_GET['style']??null)===$sk?'selected':''; ?>><?php echo zb_e($sl); ?></option><?php endforeach; ?></select>
 <button><strong>Open check PDF</strong></button></form> — load voucher stock, print at <strong>100% / Actual size</strong> (never Fit to page).</p>
-<p>Did they print OK? If a check misprinted, void/reissue it from the Register — the bad number stays burned and a new number is issued.</p>
+<p>Did they print OK? <strong>Printer jam / PDF lost but the check stock is still good?</strong> Open the check PDF again above — same check numbers, nothing new recorded. <strong>Check stock ruined (misprint on the check itself)?</strong> Do not reprint that number: go to the Register and use <strong>Void &amp; reissue (new #)</strong> — the bad number stays burned and a new number is issued.</p>
 <p><a href="<?php echo zb_url('register'); ?>">Go to Register</a></p></div>
 
 <?php elseif ($view==='register'): ?>
@@ -498,13 +499,14 @@ Payee/source <input name="payee"> Amount $ <input name="amount" required size="1
 <td><?php echo zb_e($r['payee_or_source']); ?></td><td><?php echo zb_e($r['memo']); ?></td>
 <td class="r"><?php echo JnsChecksManager::money((int)$r['amount_cents']); ?></td>
 <td class="r"><?php echo JnsChecksManager::money((int)$r['balance_cents']); ?></td><td><?php echo zb_e($r['status']); ?></td>
-<td><?php if($r['payment_id'] && $r['status']!=='void' && JnsChecksManager::canMoney()): ?>
+<td><?php if($r['payment_id'] && $r['check_number'] && $r['status']!=='void' && JnsChecksManager::canMoney()): ?><a target="_blank" href="<?php echo zb_url('check_pdf','ids='.(int)$r['payment_id']); ?>" title="Same check number — for a printer jam or lost PDF when the check stock is still good">Reprint PDF (same #)</a> <?php endif; ?>
+<?php if($r['payment_id'] && $r['status']!=='void' && JnsChecksManager::canMoney()): ?>
 <form method="post" style="display:inline" onsubmit="return confirm('Void this check? Bills reopen, number stays burned.');"><?php echo $tokenField; ?>
 <input type="hidden" name="zb_action" value="void_payment"><input type="hidden" name="payment_id" value="<?php echo (int)$r['payment_id']; ?>">
 <input name="reason" placeholder="void reason" required size="12"><button>Void</button></form>
-<form method="post" style="display:inline" onsubmit="return confirm('Void and reissue with a new check number?');"><?php echo $tokenField; ?>
+<form method="post" style="display:inline" onsubmit="return confirm('Void this number and reissue with a NEW check number? Use this when the check stock itself was ruined. If the stock is still good, cancel and use Reprint PDF (same #).');"><?php echo $tokenField; ?>
 <input type="hidden" name="zb_action" value="reissue_payment"><input type="hidden" name="payment_id" value="<?php echo (int)$r['payment_id']; ?>">
-<input type="hidden" name="reason" value="Reprint"><button>Reprint</button></form>
+<input type="hidden" name="reason" value="Misprint — void & reissue"><button>Void &amp; reissue (new #)</button></form>
 <?php endif; ?></td></tr><?php endforeach; ?>
 </table></div>
 
@@ -901,7 +903,7 @@ Frequency <select name="frequency"><?php foreach(['weekly','biweekly','semimonth
 <?php if ($run['status']==='draft'): ?><form method="post" style="display:inline" onsubmit="return confirm('Remove from run?');"><?php echo $tokenField; ?>
 <input type="hidden" name="zb_action" value="run_remove_item"><input type="hidden" name="run_id" value="<?php echo $runId; ?>"><input type="hidden" name="item_id" value="<?php echo (int)$i['item_id']; ?>">
 <button>Remove</button></form><?php endif; ?>
-<?php if ($i['status']==='finalized'): ?><form method="post" style="display:inline" onsubmit="return confirm('Void this payroll check? Number stays burned.');"><?php echo $tokenField; ?>
+<?php if ($i['status']==='finalized'): ?><a target="_blank" href="<?php echo zb_url('payroll_pdf','run_id='.$runId.'&item_id='.(int)$i['item_id']); ?>" title="Same check number — printer jam or lost PDF, stock still good">Reprint PDF (same #)</a> <form method="post" style="display:inline" onsubmit="return confirm('Void this payroll check? Number stays burned.');"><?php echo $tokenField; ?>
 <input type="hidden" name="zb_action" value="payroll_void"><input type="hidden" name="run_id" value="<?php echo $runId; ?>"><input type="hidden" name="item_id" value="<?php echo (int)$i['item_id']; ?>">
 <input name="reason" placeholder="void reason" required size="11"><button>Void</button></form><?php endif; ?>
 <?php if ($i['status']==='void'): ?><form method="post" style="display:inline"><?php echo $tokenField; ?>

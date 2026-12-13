@@ -10,7 +10,10 @@ Tools > Zen Books. Dashboard: bank available balance + store profit
    recorded. Then Record & Print, open the PDF, load stock, print at 100% /
    Actual size.
 4. Register: every check/deposit/fee with running balance. Void needs a reason
-   and reopens the bills; Reprint voids and reissues with a new number.
+   and reopens the bills. Printer jam / lost PDF with stock still good:
+   Reprint PDF (same #) reopens the same check PDF, nothing new recorded.
+   Stock ruined: Void & reissue (new #) burns the old number and issues the
+   next; voided checks cannot be reprinted. Payroll checks likewise.
    Confirm suggested deposits only after adjusting to the real bank deposit.
 5. Reconcile: upload the bank CSV/OFX/QFX statement (PDF stored only), review
    match suggestions (confirm/reject/add/ignore — nothing auto-clears), tick
