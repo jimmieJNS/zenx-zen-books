@@ -1,4 +1,7 @@
 <?php
+/**
+ * @license GNU General Public License v2.0 (GPL-2.0) — see LICENSE
+ */
 return [
     'pluginVersion' => 'v1.0.0',
     'pluginName' => 'Zen Books',

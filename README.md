@@ -26,3 +26,7 @@ W-2 payroll for Zen Cart 2.2.x admin. Phases 1-3 in the v1.0.0 folder:
 Allow-listed admin profiles, append-only audit log. Money is integer cents.
 Checks assume pre-printed MICR stock; no bank account/routing numbers stored.
 Uninstall keeps all financial data.
+
+## License
+
+Licensed under the **GNU General Public License v2.0** (the same licence Zen Cart itself uses) — see [LICENSE](LICENSE).
