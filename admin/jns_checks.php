@@ -15,6 +15,18 @@ function zb_token(){ global $messageStack;
         zen_redirect(zen_href_link(FILENAME_JNS_CHECKS));
     } }
 function zb_url($view,$extra=''){ return zen_href_link(FILENAME_JNS_CHECKS,'view='.$view.($extra?'&'.$extra:'')); }
+/** Preview opens in a new tab: show errors THERE, plainly, instead of
+ * redirecting that tab to a duplicate page that looks like nothing happened. */
+function zb_preview_error($err){
+    header('Content-Type: text/html; charset=UTF-8');
+    echo '<!doctype html><html><head><meta charset="utf-8"><title>Zen Books — preview</title></head>'
+        .'<body style="font-family:sans-serif;padding:32px;max-width:640px;margin:auto">'
+        .'<h1>No preview yet</h1><p style="font-size:18px">'.zb_e($err).'</p>'
+        .'<p>Nothing was recorded and no check number was used. Close this tab, fix it on the Pay Bills / Payroll tab, and hit Preview again.</p>'
+        .'<p><button onclick="window.close()" style="font-size:16px;padding:8px 18px">Close this tab</button></p>'
+        .'</body></html>';
+    exit;
+}
 $view = (string)($_GET['view'] ?? 'dashboard');
 $tokenField = zen_draw_hidden_field('securityToken', $_SESSION['securityToken'] ?? '');
 
@@ -98,16 +110,18 @@ if ($_SERVER['REQUEST_METHOD']==='POST') {
         }
         $pdate=preg_match('/^\d{4}-\d{2}-\d{2}$/',(string)($_POST['payment_date']??'')) ? (string)$_POST['payment_date'] : JnsChecksManager::today();
         [$payments,$err]=JnsChecksManager::previewPayments((int)$_POST['account_id'],$pdate,$items,(string)($_POST['method']??'check'));
-        if ($err) { $messageStack->add_session($err,'error'); zen_redirect(zb_url('pay')); }
+        if ($err) zb_preview_error($err);
         JnsChecksManager::audit('check_preview','payment',0,['vendors'=>array_map(fn($p)=>['vendor_id'=>(int)$p['vendor_id'],'amount_cents'=>(int)$p['amount_cents']],$payments),'style'=>JnsChecksPdf::validStyle($_POST['check_style']??null)]);
-        header('Content-Type: application/pdf'); header('Content-Disposition: inline; filename="zen-books-check-preview.pdf"');
-        echo JnsChecksPdf::render($payments, $_POST['check_style']??null, true); exit;
+        $pdf=JnsChecksPdf::render($payments, $_POST['check_style']??null, true);
+        header('Content-Type: application/pdf'); header('Content-Disposition: inline; filename="zen-books-check-preview.pdf"'); header('Content-Length: '.strlen($pdf));
+        echo $pdf; exit;
     } elseif ($action==='run_preview') {
         [$items,$err]=JnsChecksPayroll::previewItems((int)$_POST['run_id']);
-        if ($err) { $messageStack->add_session($err,'error'); zen_redirect(zb_url('payroll_run','run_id='.(int)$_POST['run_id'])); }
+        if ($err) zb_preview_error($err);
         JnsChecksManager::audit('payroll_check_preview','pay_run',(int)$_POST['run_id'],['items'=>count($items),'style'=>JnsChecksPdf::validStyle($_POST['check_style']??null)]);
-        header('Content-Type: application/pdf'); header('Content-Disposition: inline; filename="zen-books-payroll-preview.pdf"');
-        echo JnsChecksPdf::renderPayroll($items, $_POST['check_style']??null, true); exit;
+        $pdf=JnsChecksPdf::renderPayroll($items, $_POST['check_style']??null, true);
+        header('Content-Type: application/pdf'); header('Content-Disposition: inline; filename="zen-books-payroll-preview.pdf"'); header('Content-Length: '.strlen($pdf));
+        echo $pdf; exit;
     } elseif ($action==='add_vendor') {
         if (trim((string)($_POST['name']??''))==='') $err='Vendor name required.';
         else { JnsChecksManager::addVendor($_POST); $msg='Vendor added.'; }
@@ -446,21 +460,29 @@ Memo <input name="memo" size="30"> Category <input name="category" placeholder="
 
 <?php elseif ($view==='pay'): $open=JnsChecksManager::openBills(); $runToken=bin2hex(random_bytes(8)); ?>
 <div class="zb-card"><h2>Pay bills — one check per vendor</h2>
-<form method="post"><?php echo $tokenField; ?><input type="hidden" name="zb_action" value="pay_run"><input type="hidden" name="run_token" value="<?php echo $runToken; ?>">
+<form method="post"><?php echo $tokenField; ?><input type="hidden" name="run_token" value="<?php echo $runToken; ?>">
 <p>Bank account <select name="account_id"><?php foreach($accounts as $a): ?><option value="<?php echo (int)$a['account_id']; ?>"><?php echo zb_e($a['name'].' — '.$a['bank_name']); ?></option><?php endforeach; ?></select>
 Check date <input type="date" name="payment_date" value="<?php echo JnsChecksManager::today(); ?>">
 Starting check # <input name="start_check" value="<?php echo (int)($accounts[0]['next_check_number']??1001); ?>" size="8">
 Check style <select name="check_style"><?php foreach(JnsChecksPdf::styles() as $sk=>$sl): ?><option value="<?php echo $sk; ?>" <?php echo JnsChecksPdf::defaultStyle()===$sk?'selected':''; ?>><?php echo zb_e($sl); ?></option><?php endforeach; ?></select>
-Method <select name="method"><option value="check">Check (print)</option><option value="ach">ACH</option><option value="card">Card</option><option value="cash">Cash</option><option value="other">Other</option></select></p>
+Method <select name="method" id="zb-method"><option value="check">Check (print)</option><option value="ach">ACH</option><option value="card">Card</option><option value="cash">Cash</option><option value="other">Other</option></select></p>
 <?php $seenV=[]; foreach($open as $b){ $vid=(int)$b['vendor_id']; if(isset($seenV[$vid])) continue; $seenV[$vid]=1; $warn=JnsChecksManager::creditWarning(['vendor_id'=>$vid,'name'=>$b['vendor_name'],'credit_limit_cents'=>$b['credit_limit_cents']??0]); if($warn) echo '<p style="background:#ffe9e9;padding:8px"><strong>'.zb_e($warn).'</strong></p>'; } ?>
-<table><tr><th>Vendor</th><th>Invoice</th><th>Due</th><th class="r">Balance</th><th>Pay $</th><th>Discount $</th></tr>
+<table><tr><th>Vendor</th><th>Invoice</th><th>Due</th><th class="r">Balance</th><th>Pay in full</th><th>Pay $</th><th>Discount $</th></tr>
 <?php foreach($open as $b): ?><tr><td><?php echo zb_e($b['vendor_name']); ?></td><td><?php echo zb_e($b['invoice_number']); ?></td><td><?php echo zb_e($b['due_date']); ?><br><small><strong><?php echo zb_e(JnsChecksManager::dueLabel($b['due_date'])); ?></strong></small></td>
 <td class="r"><?php echo JnsChecksManager::money((int)$b['balance_cents']); ?></td>
-<td><input name="pay[<?php echo (int)$b['bill_id']; ?>]" size="10" placeholder="0.00"></td>
+<td><label><input type="checkbox" class="zb-pay-full" data-target="zb-pay-<?php echo (int)$b['bill_id']; ?>" data-amount="<?php echo number_format(((int)$b['balance_cents'])/100,2,'.',''); ?>" onchange="zbToggleFull(this)"> Pay in full</label></td>
+<td><input class="zb-pay-amt" id="zb-pay-<?php echo (int)$b['bill_id']; ?>" name="pay[<?php echo (int)$b['bill_id']; ?>]" size="10" placeholder="0.00"></td>
 <td><input name="discount[<?php echo (int)$b['bill_id']; ?>]" size="8" placeholder="0.00"></td></tr><?php endforeach; ?>
 </table>
-<p><small>Leave Pay blank to skip a bill. Pay less than the balance for a partial payment. Credits (negative balance) reduce the vendor's check.</small></p>
-<button type="submit" name="zb_action" value="pay_preview" formtarget="_blank">Preview check (no record)</button> <button type="submit" name="zb_action" value="pay_run">Record &amp; Print Checks</button> <small>Preview opens a watermarked PDF first — no check number used, nothing recorded, bills stay open. Record &amp; Print is the real thing.</small></form></div>
+<p><small>Tick <strong>Pay in full</strong> next to a bill (or type a Pay $ amount). Leave Pay blank to skip a bill. Pay less than the balance for a partial payment. Credits (negative balance) reduce the vendor's check.</small></p>
+<script>
+function zbToggleFull(cb){var i=document.getElementById(cb.dataset.target);if(i){i.value=cb.checked?cb.dataset.amount:'';}}
+function zbRequirePay(){var ok=false;document.querySelectorAll('.zb-pay-amt').forEach(function(i){if(parseFloat(i.value)!==0&&!isNaN(parseFloat(i.value)))ok=true;});
+if(!ok){alert('Tick "Pay in full" next to a bill — or type a Pay $ amount — first.\n\nNothing was recorded.');return false;}return true;}
+function zbRequirePreview(){if(!zbRequirePay())return false;var m=document.getElementById('zb-method');
+if(m&&m.value!=='check'){alert('Preview is for printed checks — pick Method: Check (print) first, or just Record the ACH/card/cash payment instead.');return false;}return true;}
+</script>
+<button type="submit" name="zb_action" value="pay_preview" formtarget="_blank" onclick="return zbRequirePreview()">Preview check (no record)</button> <button type="submit" name="zb_action" value="pay_run" onclick="return zbRequirePay()">Record &amp; Print Checks</button> <small>Tick Pay in full first, then Preview opens a watermarked PDF in a new tab — no check number used, nothing recorded, bills stay open. Record &amp; Print is the real thing.</small></form></div>
 
 <?php elseif ($view==='printed'): $ids=array_filter(array_map('intval',explode(',',(string)($_GET['ids']??'')))); ?>
 <div class="zb-card"><h2>Checks recorded</h2>
@@ -937,7 +959,7 @@ Other earning <input name="other_label" size="14" placeholder="label"> $ <input 
 <small>Open/missed Time Clock punches are flagged, never guessed — fix the punch or type hours manually.</small></form></div>
 
 <div class="zb-card"><h3>Finalize &amp; print payroll checks</h3>
-<form method="post"><?php echo $tokenField; ?><input type="hidden" name="zb_action" value="run_finalize"><input type="hidden" name="run_id" value="<?php echo $runId; ?>">
+<form method="post"><?php echo $tokenField; ?><input type="hidden" name="run_id" value="<?php echo $runId; ?>">
 Starting check # <input name="start_check" value="<?php echo (int)($acct['next_check_number']??1001); ?>" size="8">
 Check style <select name="check_style"><?php foreach(JnsChecksPdf::styles() as $sk=>$sl): ?>
 <option value="<?php echo $sk; ?>" <?php echo JnsChecksPdf::defaultStyle()===$sk?'selected':''; ?>><?php echo zb_e($sl); ?></option><?php endforeach; ?></select>

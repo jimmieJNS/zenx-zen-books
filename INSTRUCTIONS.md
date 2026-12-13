@@ -4,16 +4,15 @@ Tools > Zen Books. Dashboard: bank available balance + store profit
 1. Vendors: add each vendor once (remit name/address, your account # with them, terms, 1099 flag).
 2. Bills: enter invoice #, amount, dates; attach the bill PDF/photo/email (.eml/.msg) if you have it.
    Same vendor + invoice # twice is blocked. Credit memo = negative amount.
-3. Pay Bills: type the amount to pay per bill (blank = skip, less = partial),
-   pick account, starting check number, date, and check style. Preview check
-   first if you want to see it — watermarked PDF, no check number used, nothing
-   recorded. Then Record & Print, open the PDF, load stock, print at 100% /
-   Actual size.
+3. Pay Bills: tick "Pay in full" next to each bill to pay (or type the amount
+   per bill; blank = skip, less = partial), pick account, starting check
+   number, date, and check style. Preview check first if you want to see it —
+   watermarked PDF in a new tab, no check number used, nothing recorded.
+   Then Record & Print, open the PDF, load stock, print at 100% / Actual size.
 4. Register: every check/deposit/fee with running balance. Void needs a reason
-   and reopens the bills. Printer jam / lost PDF with stock still good:
-   Reprint PDF (same #) reopens the same check PDF, nothing new recorded.
-   Stock ruined: Void & reissue (new #) burns the old number and issues the
-   next; voided checks cannot be reprinted. Payroll checks likewise.
+   and reopens the bills; "Reprint PDF (same #)" is for a printer jam / lost
+   PDF with the stock still good, "Void & reissue (new #)" burns the ruined
+   number and issues the next one.
    Confirm suggested deposits only after adjusting to the real bank deposit.
 5. Reconcile: upload the bank CSV/OFX/QFX statement (PDF stored only), review
    match suggestions (confirm/reject/add/ignore — nothing auto-clears), tick
