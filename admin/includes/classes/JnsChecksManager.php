@@ -216,13 +216,13 @@ class JnsChecksManager
     public static function attachBillFile(int $billId, array $file): string {
         if (empty($file['tmp_name']) || !is_uploaded_file($file['tmp_name'])) return '';
         $ext = strtolower(pathinfo($file['name']??'', PATHINFO_EXTENSION));
-        if (!in_array($ext,['pdf','jpg','jpeg','png'],true)) return 'Bill file must be PDF, JPG or PNG.';
+        if (!in_array($ext,['pdf','jpg','jpeg','png','eml','msg'],true)) return 'Bill file must be PDF, JPG, PNG, EML or MSG.';
         if (($file['size']??0) > 20*1024*1024) return 'Bill file too large (20MB max).';
         $stored = bin2hex(random_bytes(16)).'.'.$ext;
         $dest = self::privateDir('bills').'/'.$stored;
         if (!move_uploaded_file($file['tmp_name'],$dest)) return 'Could not store bill file.';
         @chmod($dest,0640);
-        self::q("INSERT INTO jns_checks_bill_files (bill_id,original_filename,stored_filename,mime_type,file_size,sha256,uploaded_by,uploaded_at) VALUES ($billId,'".self::esc($file['name'])."','$stored','".self::esc($file['type']??'')."',".(int)$file['size'].",'".hash_file('sha256',$dest)."',".self::currentAdmin()['id'].",NOW())");
+        self::q("INSERT INTO jns_checks_bill_files (bill_id,original_filename,stored_filename,mime_type,file_size,sha256,uploaded_by,uploaded_at) VALUES ($billId,'".self::esc($file['name'])."','$stored','".['pdf'=>'application/pdf','jpg'=>'image/jpeg','jpeg'=>'image/jpeg','png'=>'image/png','eml'=>'message/rfc822','msg'=>'application/vnd.ms-outlook'][$ext]."',".(int)$file['size'].",'".hash_file('sha256',$dest)."',".self::currentAdmin()['id'].",NOW())");
         self::audit('bill_file_upload','bill',$billId,['file'=>$file['name']]);
         return '';
     }

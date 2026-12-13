@@ -60,8 +60,12 @@ if (in_array($view,['check_pdf','align_pdf','bill_file','statement_file','csv','
         $path=$f?JnsChecksManager::privateDir('bills').'/'.basename($f['stored_filename']):'';
         if (!$f || !is_file($path)) { echo 'File not found.'; exit; }
         JnsChecksManager::audit('bill_file_download','bill',(int)$f['bill_id'],['file'=>$f['original_filename']]);
-        header('Content-Type: '.($f['mime_type']?:'application/octet-stream'));
-        header('Content-Disposition: inline; filename="'.basename($f['original_filename']).'"');
+        $ext=strtolower(pathinfo($f['original_filename'],PATHINFO_EXTENSION));
+        $mime=['pdf'=>'application/pdf','jpg'=>'image/jpeg','jpeg'=>'image/jpeg','png'=>'image/png','eml'=>'message/rfc822','msg'=>'application/vnd.ms-outlook'][$ext]??'application/octet-stream';
+        header('Content-Type: '.$mime);
+        header('X-Content-Type-Options: nosniff');
+        header('Content-Disposition: '.(in_array($ext,['eml','msg'],true)?'attachment':'inline').'; filename="'.str_replace(['"',"","
+"],'',basename($f['original_filename'])).'"');
         readfile($path); exit;
     }
     $ids=array_filter(array_map('intval',explode(',',(string)($_GET['ids']??''))));
@@ -404,7 +408,7 @@ Category <input name="default_category" value="<?php echo zb_e($v['default_categ
 Invoice #* <input name="invoice_number" required> Amount $ <input name="amount" required placeholder="0.00"> <small>(negative = credit memo)</small></p>
 <p>Bill date <input type="date" name="bill_date" value="<?php echo JnsChecksManager::today(); ?>"> Due date <input type="date" name="due_date"> <small>(blank = vendor terms)</small>
 Memo <input name="memo" size="30"> Category <input name="category" placeholder="Materials / Freight / Rent"></p>
-<p>Attach bill PDF/photo <input type="file" name="bill_file" accept=".pdf,.jpg,.jpeg,.png"></p>
+<p>Attach bill PDF/photo/email <input type="file" name="bill_file" accept=".pdf,.jpg,.jpeg,.png,.eml,.msg"></p>
 <button type="submit">Enter Bill</button></form></div>
 <div class="zb-card"><table><tr><th>Vendor</th><th>Invoice</th><th>Due</th><th>Days left</th><th>Status</th><th class="r">Amount</th><th class="r">Balance</th><th>File</th></tr>
 <?php foreach(JnsChecksManager::bills() as $b): ?><tr><td><?php echo zb_e($b['vendor_name']); ?></td><td><?php echo zb_e($b['invoice_number']); ?></td><td><?php echo zb_e($b['due_date']); ?></td><td><?php echo in_array($b['status'],['open','partial'],true)?'<strong>'.zb_e(JnsChecksManager::dueLabel($b['due_date'])).'</strong>':''; ?></td><td><?php echo zb_e($b['status']); ?></td>

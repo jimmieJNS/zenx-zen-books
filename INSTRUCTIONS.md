@@ -2,7 +2,7 @@
 Tools > Zen Books. Dashboard: bank available balance + store profit
 (month/last month/YTD) side by side; labor profit stays separate.
 1. Vendors: add each vendor once (remit name/address, your account # with them, terms, 1099 flag).
-2. Bills: enter invoice #, amount, dates; attach the bill PDF/photo if you have it.
+2. Bills: enter invoice #, amount, dates; attach the bill PDF/photo/email (.eml/.msg) if you have it.
    Same vendor + invoice # twice is blocked. Credit memo = negative amount.
 3. Pay Bills: type the amount to pay per bill (blank = skip, less = partial),
    pick account, starting check number, date, and check style. Record & Print,

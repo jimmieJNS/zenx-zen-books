@@ -1,7 +1,7 @@
 # Zen Books (zenX)
 Vendor bills, check printing, bank register, reconciliation, reports and
 W-2 payroll for Zen Cart 2.2.x admin. Phases 1-3 in the v1.0.0 folder:
-- Phase 1: vendors, bills (PDF/photo attachments outside web root), pay-bills
+- Phase 1: vendors, bills (PDF/photo/email (.eml/.msg) attachments outside web root), pay-bills
   runs (one check per vendor, amount in words, invoice stubs),
   print-confirm/void/reissue (check numbers never reused), bank register with
   running balance, suggested deposits from store sales (confirm before posting).
