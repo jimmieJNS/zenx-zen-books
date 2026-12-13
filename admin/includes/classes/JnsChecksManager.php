@@ -19,7 +19,7 @@ class JnsChecksManager
     {
         $t = [
         "CREATE TABLE IF NOT EXISTS jns_checks_bank_accounts (account_id INT AUTO_INCREMENT PRIMARY KEY, name VARCHAR(100) NOT NULL, bank_name VARCHAR(100) DEFAULT '', account_last4 VARCHAR(4) DEFAULT '', opening_balance_cents BIGINT NOT NULL DEFAULT 0, opening_date DATE NULL, next_check_number INT NOT NULL DEFAULT 1001, check_stock_format VARCHAR(30) NOT NULL DEFAULT 'voucher', align_x INT NOT NULL DEFAULT 0, align_y INT NOT NULL DEFAULT 0, active TINYINT NOT NULL DEFAULT 1, sort_order INT NOT NULL DEFAULT 0, date_added DATETIME NULL) ENGINE=MyISAM DEFAULT CHARSET=utf8mb4",
-        "CREATE TABLE IF NOT EXISTS jns_checks_vendors (vendor_id INT AUTO_INCREMENT PRIMARY KEY, name VARCHAR(150) NOT NULL, remit_name VARCHAR(150) DEFAULT '', address1 VARCHAR(150) DEFAULT '', address2 VARCHAR(150) DEFAULT '', city VARCHAR(100) DEFAULT '', state VARCHAR(50) DEFAULT '', postcode VARCHAR(20) DEFAULT '', country VARCHAR(100) DEFAULT 'United States', phone VARCHAR(50) DEFAULT '', email VARCHAR(150) DEFAULT '', account_number VARCHAR(100) DEFAULT '', default_terms_days INT NOT NULL DEFAULT 30, default_category VARCHAR(100) DEFAULT '', is_1099 TINYINT NOT NULL DEFAULT 0, tax_id_last4 VARCHAR(4) DEFAULT '', manufacturers_id INT NULL, notes TEXT, active TINYINT NOT NULL DEFAULT 1, date_added DATETIME NULL, last_modified DATETIME NULL, KEY idx_name (name)) ENGINE=MyISAM DEFAULT CHARSET=utf8mb4",
+        "CREATE TABLE IF NOT EXISTS jns_checks_vendors (vendor_id INT AUTO_INCREMENT PRIMARY KEY, name VARCHAR(150) NOT NULL, remit_name VARCHAR(150) DEFAULT '', address1 VARCHAR(150) DEFAULT '', address2 VARCHAR(150) DEFAULT '', city VARCHAR(100) DEFAULT '', state VARCHAR(50) DEFAULT '', postcode VARCHAR(20) DEFAULT '', country VARCHAR(100) DEFAULT 'United States', phone VARCHAR(50) DEFAULT '', email VARCHAR(150) DEFAULT '', account_number VARCHAR(100) DEFAULT '', default_terms_days INT NOT NULL DEFAULT 30, credit_limit_cents BIGINT NOT NULL DEFAULT 0, default_category VARCHAR(100) DEFAULT '', is_1099 TINYINT NOT NULL DEFAULT 0, tax_id_last4 VARCHAR(4) DEFAULT '', manufacturers_id INT NULL, notes TEXT, active TINYINT NOT NULL DEFAULT 1, date_added DATETIME NULL, last_modified DATETIME NULL, KEY idx_name (name)) ENGINE=MyISAM DEFAULT CHARSET=utf8mb4",
         "CREATE TABLE IF NOT EXISTS jns_checks_bills (bill_id INT AUTO_INCREMENT PRIMARY KEY, vendor_id INT NOT NULL, invoice_number VARCHAR(100) NOT NULL, bill_date DATE NOT NULL, due_date DATE NULL, amount_cents BIGINT NOT NULL, amount_paid_cents BIGINT NOT NULL DEFAULT 0, status VARCHAR(20) NOT NULL DEFAULT 'open', memo VARCHAR(255) DEFAULT '', entered_by_admin_id INT NOT NULL DEFAULT 0, date_added DATETIME NULL, last_modified DATETIME NULL, UNIQUE KEY uq_vendor_invoice (vendor_id, invoice_number), KEY idx_status_due (status, due_date)) ENGINE=MyISAM DEFAULT CHARSET=utf8mb4",
         "CREATE TABLE IF NOT EXISTS jns_checks_bill_lines (line_id INT AUTO_INCREMENT PRIMARY KEY, bill_id INT NOT NULL, description VARCHAR(255) DEFAULT '', category VARCHAR(100) DEFAULT '', amount_cents BIGINT NOT NULL DEFAULT 0, KEY idx_bill (bill_id)) ENGINE=MyISAM DEFAULT CHARSET=utf8mb4",
         "CREATE TABLE IF NOT EXISTS jns_checks_bill_files (file_id INT AUTO_INCREMENT PRIMARY KEY, bill_id INT NOT NULL, original_filename VARCHAR(255) NOT NULL, stored_filename VARCHAR(255) NOT NULL, mime_type VARCHAR(100) DEFAULT '', file_size INT NOT NULL DEFAULT 0, sha256 VARCHAR(64) DEFAULT '', uploaded_by INT NOT NULL DEFAULT 0, uploaded_at DATETIME NULL, KEY idx_bill (bill_id)) ENGINE=MyISAM DEFAULT CHARSET=utf8mb4",
@@ -57,6 +57,7 @@ class JnsChecksManager
           ['jns_checks_statement_lines','created_entry_id',"INT NULL"],
           ['jns_checks_statement_lines','duplicate_flag',"TINYINT NOT NULL DEFAULT 0"],
           ['jns_checks_statement_lines','account_id',"INT NOT NULL DEFAULT 0"],
+          ['jns_checks_vendors','credit_limit_cents',"BIGINT NOT NULL DEFAULT 0"],
         ];
         foreach ($adds as [$tbl,$col,$def]) {
             $exists = self::one("SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='$tbl' AND COLUMN_NAME='$col'");
@@ -135,16 +136,62 @@ class JnsChecksManager
     public static function account(int $id) { return self::one("SELECT * FROM jns_checks_bank_accounts WHERE account_id=$id"); }
     public static function vendors(): array { return self::rows("SELECT v.*, COALESCE(SUM(CASE WHEN b.status IN ('open','partial') THEN b.amount_cents-b.amount_paid_cents ELSE 0 END),0) AS open_cents FROM jns_checks_vendors v LEFT JOIN jns_checks_bills b ON b.vendor_id=v.vendor_id WHERE v.active=1 GROUP BY v.vendor_id ORDER BY v.name"); }
     public static function vendor(int $id) { return self::one("SELECT * FROM jns_checks_vendors WHERE vendor_id=$id"); }
+    public static function termsLabel($days): string { $d=(int)$days; return $d===0?'COD':'Net '.$d; }
+    public static function termsDaysFromInput(array $d): int {
+        $sel=(string)($d['terms_select']??'');
+        if ($sel==='custom') return max(0,(int)($d['terms_custom_days']??30));
+        if ($sel!=='' && is_numeric($sel)) return max(0,(int)$sel);
+        return max(0,(int)($d['default_terms_days']??30));
+    }
+    public static function vendorOpenCents(int $id): int {
+        $r=self::one("SELECT COALESCE(SUM(amount_cents-amount_paid_cents),0) AS open_cents FROM jns_checks_bills WHERE vendor_id=$id AND status IN ('open','partial')");
+        return (int)($r['open_cents']??0);
+    }
+    /** Warning string if vendor open balance exceeds credit limit (0 limit = no limit set). */
+    public static function creditWarning(array $v, ?int $openCents=null): string {
+        $limit=(int)($v['credit_limit_cents']??0);
+        if ($limit<=0) return '';
+        $open=$openCents ?? self::vendorOpenCents((int)$v['vendor_id']);
+        if ($open>$limit) return 'OVER CREDIT LIMIT: '.($v['name']??'Vendor').' open '.self::money($open).' vs limit '.self::money($limit).' ('.self::money($open-$limit).' over).';
+        if ($open>= (int)($limit*0.9)) return 'Near credit limit: '.($v['name']??'Vendor').' open '.self::money($open).' of '.self::money($limit).' limit.';
+        return '';
+    }
+    /** Days until due (negative = overdue), null if no due date. */
+    public static function daysUntilDue($due): ?int {
+        if (!$due || !preg_match('/^\d{4}-\d{2}-\d{2}$/',(string)$due)) return null;
+        $today=new DateTime(self::today()); $d=new DateTime((string)$due);
+        return (int)$today->diff($d)->format('%r%a');
+    }
+    public static function dueLabel($due): string {
+        $n=self::daysUntilDue($due); if ($n===null) return '';
+        if ($n<0) return 'OVERDUE '.abs($n).' day'.(abs($n)===1?'':'s');
+        if ($n===0) return 'DUE TODAY';
+        if ($n<=7) return 'Due in '.$n.' day'.($n===1?'':'s').' — due soon';
+        return $n.' days left';
+    }
+    /** Open bills sorted by due date with due tracking, for dashboard/bills. */
+    public static function dueTracker(): array {
+        $rows=self::openBills();
+        foreach($rows as &$r){ $r['days_left']=self::daysUntilDue($r['due_date']); $r['due_label']=self::dueLabel($r['due_date']); }
+        unset($r);
+        usort($rows,function($a,$b){ $ad=$a['due_date']??'9999-12-31'; $bd=$b['due_date']??'9999-12-31'; return strcmp((string)$ad,(string)$bd) ?: ((int)$a['bill_id']<=> (int)$b['bill_id']); });
+        return $rows;
+    }
     public static function addVendor(array $d): int {
         global $db;
-        self::q("INSERT INTO jns_checks_vendors (name,remit_name,address1,address2,city,state,postcode,phone,email,account_number,default_terms_days,default_category,is_1099,notes,date_added,last_modified) VALUES ('".self::esc($d['name'])."','".self::esc($d['remit_name']??'')."','".self::esc($d['address1']??'')."','".self::esc($d['address2']??'')."','".self::esc($d['city']??'')."','".self::esc($d['state']??'')."','".self::esc($d['postcode']??'')."','".self::esc($d['phone']??'')."','".self::esc($d['email']??'')."','".self::esc($d['account_number']??'')."',".max(0,(int)($d['default_terms_days']??30)).",'".self::esc($d['default_category']??'')."',".(!empty($d['is_1099'])?1:0).",'".self::esc($d['notes']??'')."',NOW(),NOW())");
+        self::q("INSERT INTO jns_checks_vendors (name,remit_name,address1,address2,city,state,postcode,phone,email,account_number,default_terms_days,credit_limit_cents,default_category,is_1099,notes,date_added,last_modified) VALUES ('".self::esc($d['name'])."','".self::esc($d['remit_name']??'')."','".self::esc($d['address1']??'')."','".self::esc($d['address2']??'')."','".self::esc($d['city']??'')."','".self::esc($d['state']??'')."','".self::esc($d['postcode']??'')."','".self::esc($d['phone']??'')."','".self::esc($d['email']??'')."','".self::esc($d['account_number']??'')."',".self::termsDaysFromInput($d).",".max(0,self::cents($d['credit_limit']??($d['credit_limit_cents']??0))).",'".self::esc($d['default_category']??'')."',".(!empty($d['is_1099'])?1:0).",'".self::esc($d['notes']??'')."',NOW(),NOW())");
         $id = (int)$db->Insert_ID(); self::audit('vendor_create','vendor',$id,['name'=>$d['name']]); return $id;
+    }
+    public static function updateVendor(int $id, array $d): void {
+        if ($id<=0) return;
+        self::q("UPDATE jns_checks_vendors SET name='".self::esc($d['name']??'')."',remit_name='".self::esc($d['remit_name']??'')."',address1='".self::esc($d['address1']??'')."',address2='".self::esc($d['address2']??'')."',city='".self::esc($d['city']??'')."',state='".self::esc($d['state']??'')."',postcode='".self::esc($d['postcode']??'')."',phone='".self::esc($d['phone']??'')."',email='".self::esc($d['email']??'')."',account_number='".self::esc($d['account_number']??'')."',default_terms_days=".self::termsDaysFromInput($d).",credit_limit_cents=".max(0,self::cents($d['credit_limit']??0)).",default_category='".self::esc($d['default_category']??'')."',is_1099=".(!empty($d['is_1099'])?1:0).",notes='".self::esc($d['notes']??'')."',last_modified=NOW() WHERE vendor_id=$id");
+        self::audit('vendor_update','vendor',$id,['name'=>$d['name']??'','terms_days'=>self::termsDaysFromInput($d),'credit_limit_cents'=>max(0,self::cents($d['credit_limit']??0))]);
     }
     public static function bills(string $status=''): array {
         $w = $status ? "WHERE b.status='".self::esc($status)."'" : '';
         return self::rows("SELECT b.*, v.name AS vendor_name, (b.amount_cents-b.amount_paid_cents) AS balance_cents FROM jns_checks_bills b JOIN jns_checks_vendors v ON v.vendor_id=b.vendor_id $w ORDER BY b.due_date, b.bill_id");
     }
-    public static function openBills(): array { return self::rows("SELECT b.*, v.name AS vendor_name, v.account_number, (b.amount_cents-b.amount_paid_cents) AS balance_cents FROM jns_checks_bills b JOIN jns_checks_vendors v ON v.vendor_id=b.vendor_id WHERE b.status IN ('open','partial') ORDER BY v.name, b.due_date, b.bill_id"); }
+    public static function openBills(): array { return self::rows("SELECT b.*, v.name AS vendor_name, v.account_number, v.credit_limit_cents, v.default_terms_days, (b.amount_cents-b.amount_paid_cents) AS balance_cents FROM jns_checks_bills b JOIN jns_checks_vendors v ON v.vendor_id=b.vendor_id WHERE b.status IN ('open','partial') ORDER BY v.name, b.due_date, b.bill_id"); }
     public static function bill(int $id) { return self::one("SELECT b.*, v.name AS vendor_name FROM jns_checks_bills b JOIN jns_checks_vendors v ON v.vendor_id=b.vendor_id WHERE b.bill_id=$id"); }
     /** Returns [bill_id, error] */
     public static function addBill(array $d): array {

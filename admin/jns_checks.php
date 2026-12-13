@@ -79,10 +79,14 @@ if ($_SERVER['REQUEST_METHOD']==='POST') {
         if (trim((string)($_POST['name']??''))==='') $err='Vendor name required.';
         else { JnsChecksManager::addVendor($_POST); $msg='Vendor added.'; }
         $view='vendors';
+    } elseif ($action==='edit_vendor') {
+        if (trim((string)($_POST['name']??''))==='') $err='Vendor name required.';
+        else { JnsChecksManager::updateVendor((int)$_POST['vendor_id'],$_POST); $msg='Vendor saved.'; }
+        $view='vendors';
     } elseif ($action==='add_bill') {
         [$billId,$err]=JnsChecksManager::addBill($_POST);
         if (!$err && !empty($_FILES['bill_file']['name'])) $err=JnsChecksManager::attachBillFile($billId,$_FILES['bill_file']);
-        if (!$err) $msg='Bill entered.';
+        if (!$err) { $msg='Bill entered.'; $vv=JnsChecksManager::vendor((int)$_POST['vendor_id']); $warn=$vv?JnsChecksManager::creditWarning($vv):''; if ($warn) $msg.=' WARNING: '.$warn; }
         $view='bills';
     } elseif ($action==='pay_run') {
         $items=[];
@@ -319,7 +323,7 @@ $tabOn=in_array($view,['statement'],true)?'reconcile':(in_array($view,['payroll_
 <tr><td>Less payroll cost, finalized runs (<?php echo $sp['payroll_runs_n']; ?> runs, gross + employer taxes)</td><td class="r">−<?php echo JnsChecksManager::money($sp['payroll_cost_cents']); ?></td></tr>
 <tr><td><strong>Net store profit</strong></td><td class="r"><span class="zb-big"><?php echo JnsChecksManager::money($sp['net_store_profit_cents']); ?></span></td></tr>
 </table>
-<p><small><strong>Labor is separate:</strong> installation labor profit is separate (store keeps only its markup) and is
+<p><small><strong>Labor is separate:</strong> installation labor profit is separate from store profit (store keeps only its markup) and is
 <strong>never</strong> combined into store profit. Orders do not reliably split labor from materials
 (INST- model lines this period: <?php echo $sp['inst_model_lines_n']; ?> lines, <?php echo JnsChecksManager::money($sp['inst_model_revenue_cents']); ?>,
 which mixes install labor with disposal/tack-strip), so no labor amount is guessed out above — if install jobs were billed
@@ -348,16 +352,48 @@ Recording it lowers the amount above. Cancelled/refunded/quote orders excluded.<
 </div>
 </div>
 
+<?php $due=JnsChecksManager::dueTracker(); if($due): ?>
+<div class="zb-card"><h3>Due-date tracker — soonest first</h3>
+<table><tr><th>Vendor</th><th>Invoice</th><th>Terms</th><th>Due</th><th>Days left</th><th class="r">Balance</th></tr>
+<?php foreach(array_slice($due,0,15) as $b): $dl=$b['days_left']; ?>
+<tr<?php echo $dl!==null && $dl<0?' style="background:#ffe9e9"':($dl!==null && $dl<=7?' style="background:#fff4d6"':''); ?>>
+<td><?php echo zb_e($b['vendor_name']); ?></td><td><?php echo zb_e($b['invoice_number']); ?></td>
+<td><?php echo JnsChecksManager::termsLabel($b['default_terms_days']??30); ?></td><td><?php echo zb_e($b['due_date']); ?></td>
+<td><strong><?php echo zb_e($b['due_label']); ?></strong></td>
+<td class="r"><?php echo JnsChecksManager::money((int)$b['balance_cents']); ?></td></tr><?php endforeach; ?>
+</table><small>Red = overdue, yellow = due within 7 days. Due date is set from vendor terms when the bill is entered (Net 90 = 90 days).</small></div>
+<?php endif; ?>
+
 <?php elseif ($view==='vendors'): ?>
+<?php
+function zb_terms_select($cur=30){ $cur=(int)$cur; $opts=[0=>'COD',15=>'Net 15',30=>'Net 30',60=>'Net 60',90=>'Net 90'];
+  $h='<select name="terms_select">';
+  foreach($opts as $v=>$l) $h.='<option value="'.$v.'"'.($cur===$v?' selected':'').'>'.$l.'</option>';
+  $h.='<option value="custom"'.(!isset($opts[$cur])?' selected':'').'>Custom…</option></select> ';
+  $h.='<input name="terms_custom_days" size="4" value="'.(!isset($opts[$cur])?$cur:'').'" placeholder="days">';
+  return $h; }
+?>
 <div class="zb-card"><h2>Add vendor</h2>
 <form method="post"><?php echo $tokenField; ?><input type="hidden" name="zb_action" value="add_vendor">
 <p>Name* <input name="name" required size="35"> Remit/payee name <input name="remit_name" size="35"> Our account # with vendor <input name="account_number"></p>
 <p>Address <input name="address1" size="40"> City <input name="city"> State <input name="state" size="4"> ZIP <input name="postcode" size="10"></p>
-<p>Phone <input name="phone"> Email <input name="email"> Terms days <input name="default_terms_days" value="30" size="4"> Category <input name="default_category">
+<p>Phone <input name="phone"> Email <input name="email"> Terms <?php echo zb_terms_select(30); ?> Credit limit $ <input name="credit_limit" size="10" placeholder="0 = none set"> Category <input name="default_category">
 <label><input type="checkbox" name="is_1099" value="1"> 1099 vendor</label></p>
 <button type="submit">Add Vendor</button></form></div>
-<div class="zb-card"><table><tr><th>Vendor</th><th>Account #</th><th>Terms</th><th class="r">Open balance</th></tr>
-<?php foreach(JnsChecksManager::vendors() as $v): ?><tr><td><?php echo zb_e($v['name']); ?></td><td><?php echo zb_e($v['account_number']); ?></td><td>Net <?php echo (int)$v['default_terms_days']; ?></td><td class="r"><?php echo JnsChecksManager::money((int)$v['open_cents']); ?></td></tr><?php endforeach; ?>
+<div class="zb-card"><table><tr><th>Vendor</th><th>Account #</th><th>Terms</th><th class="r">Credit limit</th><th class="r">Open balance</th><th class="r">Credit left</th><th></th></tr>
+<?php foreach(JnsChecksManager::vendors() as $v): $lim=(int)($v['credit_limit_cents']??0); $open=(int)$v['open_cents']; $warn=JnsChecksManager::creditWarning($v,$open); ?>
+<tr<?php echo $lim>0 && $open>$lim?' style="background:#ffe9e9"':''; ?>><td><?php echo zb_e($v['name']); ?><?php echo $warn?'<br><small><strong>'.zb_e($warn).'</strong></small>':''; ?></td><td><?php echo zb_e($v['account_number']); ?></td><td><?php echo JnsChecksManager::termsLabel($v['default_terms_days']); ?></td>
+<td class="r"><?php echo $lim>0?JnsChecksManager::money($lim):'—'; ?></td><td class="r"><?php echo JnsChecksManager::money($open); ?></td>
+<td class="r"><?php echo $lim>0?JnsChecksManager::money($lim-$open):'—'; ?></td>
+<td><details><summary>Edit</summary>
+<form method="post"><?php echo $tokenField; ?><input type="hidden" name="zb_action" value="edit_vendor"><input type="hidden" name="vendor_id" value="<?php echo (int)$v['vendor_id']; ?>">
+<p>Name* <input name="name" required size="30" value="<?php echo zb_e($v['name']); ?>"> Remit name <input name="remit_name" size="30" value="<?php echo zb_e($v['remit_name']); ?>"> Account # <input name="account_number" value="<?php echo zb_e($v['account_number']); ?>"></p>
+<p>Address <input name="address1" size="35" value="<?php echo zb_e($v['address1']); ?>"> City <input name="city" value="<?php echo zb_e($v['city']); ?>"> State <input name="state" size="4" value="<?php echo zb_e($v['state']); ?>"> ZIP <input name="postcode" size="10" value="<?php echo zb_e($v['postcode']); ?>"></p>
+<p>Phone <input name="phone" value="<?php echo zb_e($v['phone']); ?>"> Email <input name="email" value="<?php echo zb_e($v['email']); ?>">
+Terms <?php echo zb_terms_select($v['default_terms_days']); ?> Credit limit $ <input name="credit_limit" size="10" value="<?php echo $lim>0?number_format($lim/100,2,'.',''):''; ?>" placeholder="0 = none set">
+Category <input name="default_category" value="<?php echo zb_e($v['default_category']); ?>">
+<label><input type="checkbox" name="is_1099" value="1" <?php echo !empty($v['is_1099'])?'checked':''; ?>> 1099</label></p>
+<button type="submit">Save Vendor</button></form></details></td></tr><?php endforeach; ?>
 </table></div>
 
 <?php elseif ($view==='bills'): ?>
@@ -370,8 +406,8 @@ Invoice #* <input name="invoice_number" required> Amount $ <input name="amount" 
 Memo <input name="memo" size="30"> Category <input name="category" placeholder="Materials / Freight / Rent"></p>
 <p>Attach bill PDF/photo <input type="file" name="bill_file" accept=".pdf,.jpg,.jpeg,.png"></p>
 <button type="submit">Enter Bill</button></form></div>
-<div class="zb-card"><table><tr><th>Vendor</th><th>Invoice</th><th>Due</th><th>Status</th><th class="r">Amount</th><th class="r">Balance</th><th>File</th></tr>
-<?php foreach(JnsChecksManager::bills() as $b): ?><tr><td><?php echo zb_e($b['vendor_name']); ?></td><td><?php echo zb_e($b['invoice_number']); ?></td><td><?php echo zb_e($b['due_date']); ?></td><td><?php echo zb_e($b['status']); ?></td>
+<div class="zb-card"><table><tr><th>Vendor</th><th>Invoice</th><th>Due</th><th>Days left</th><th>Status</th><th class="r">Amount</th><th class="r">Balance</th><th>File</th></tr>
+<?php foreach(JnsChecksManager::bills() as $b): ?><tr><td><?php echo zb_e($b['vendor_name']); ?></td><td><?php echo zb_e($b['invoice_number']); ?></td><td><?php echo zb_e($b['due_date']); ?></td><td><?php echo in_array($b['status'],['open','partial'],true)?'<strong>'.zb_e(JnsChecksManager::dueLabel($b['due_date'])).'</strong>':''; ?></td><td><?php echo zb_e($b['status']); ?></td>
 <td class="r"><?php echo JnsChecksManager::money((int)$b['amount_cents']); ?></td><td class="r"><?php echo JnsChecksManager::money((int)$b['balance_cents']); ?></td>
 <td><?php foreach(JnsChecksManager::billFiles((int)$b['bill_id']) as $f): ?><a target="_blank" href="<?php echo zb_url('bill_file','file_id='.(int)$f['file_id']); ?>"><?php echo zb_e($f['original_filename']); ?></a> <?php endforeach; ?></td></tr><?php endforeach; ?>
 </table></div>
@@ -384,8 +420,9 @@ Check date <input type="date" name="payment_date" value="<?php echo JnsChecksMan
 Starting check # <input name="start_check" value="<?php echo (int)($accounts[0]['next_check_number']??1001); ?>" size="8">
 Check style <select name="check_style"><?php foreach(JnsChecksPdf::styles() as $sk=>$sl): ?><option value="<?php echo $sk; ?>" <?php echo JnsChecksPdf::defaultStyle()===$sk?'selected':''; ?>><?php echo zb_e($sl); ?></option><?php endforeach; ?></select>
 Method <select name="method"><option value="check">Check (print)</option><option value="ach">ACH</option><option value="card">Card</option><option value="cash">Cash</option><option value="other">Other</option></select></p>
+<?php $seenV=[]; foreach($open as $b){ $vid=(int)$b['vendor_id']; if(isset($seenV[$vid])) continue; $seenV[$vid]=1; $warn=JnsChecksManager::creditWarning(['vendor_id'=>$vid,'name'=>$b['vendor_name'],'credit_limit_cents'=>$b['credit_limit_cents']??0]); if($warn) echo '<p style="background:#ffe9e9;padding:8px"><strong>'.zb_e($warn).'</strong></p>'; } ?>
 <table><tr><th>Vendor</th><th>Invoice</th><th>Due</th><th class="r">Balance</th><th>Pay $</th><th>Discount $</th></tr>
-<?php foreach($open as $b): ?><tr><td><?php echo zb_e($b['vendor_name']); ?></td><td><?php echo zb_e($b['invoice_number']); ?></td><td><?php echo zb_e($b['due_date']); ?></td>
+<?php foreach($open as $b): ?><tr><td><?php echo zb_e($b['vendor_name']); ?></td><td><?php echo zb_e($b['invoice_number']); ?></td><td><?php echo zb_e($b['due_date']); ?><br><small><strong><?php echo zb_e(JnsChecksManager::dueLabel($b['due_date'])); ?></strong></small></td>
 <td class="r"><?php echo JnsChecksManager::money((int)$b['balance_cents']); ?></td>
 <td><input name="pay[<?php echo (int)$b['bill_id']; ?>]" size="10" placeholder="0.00"></td>
 <td><input name="discount[<?php echo (int)$b['bill_id']; ?>]" size="8" placeholder="0.00"></td></tr><?php endforeach; ?>
@@ -492,7 +529,7 @@ document.querySelectorAll('.zb-tick').forEach(function(b){b.addEventListener('ch
 <div class="zb-card"><h3>Upload bank statement (CSV / OFX / QFX / PDF)</h3>
 <form method="post" enctype="multipart/form-data"><?php echo $tokenField; ?><input type="hidden" name="zb_action" value="statement_upload"><input type="hidden" name="account_id" value="<?php echo $accountId; ?>">
 <input type="file" name="statement_file" accept=".csv,.ofx,.qfx,.pdf" required> <button>Upload statement</button>
-<small>Download from your bank's online banking (account activity CSV/OFX/QFX). CSV asks which columns are which the first time, then remembers. PDF is stored for records only, not parsed. Files are stored outside the web root; downloads are audited.</small></form>
+<small>Download from your bank's online banking (the same file you used to upload to QuickBooks). CSV asks which columns are which the first time, then remembers. PDF is stored for records only, not parsed. Files are stored outside the web root; downloads are audited.</small></form>
 <table><tr><th>#</th><th>File</th><th>Type</th><th>Period</th><th class="r">Ending</th><th>Lines</th><th>Status</th><th></th></tr>
 <?php foreach(JnsChecksRecon::statementFiles($accountId) as $f): ?>
 <tr><td><?php echo (int)$f['file_id']; ?></td><td><?php echo zb_e($f['original_filename']); ?><br><small><?php echo zb_e($f['notes']); ?></small></td>
