@@ -25,3 +25,11 @@ Tools > Zen Books. Dashboard: bank available balance + store profit
    number, default check style + per-style alignment offsets/tests, statement
    retention months, payroll tax settings/brackets.
 Blank check stock is cash — keep it locked up.
+
+## Tax reserve
+
+The Dashboard Tax reserve card shows sales tax collected this week (Monday–Sunday),
+last week, and this month, minus tax transfers/payments recorded this month.
+Transfer the amount shown at week's end so it is not spent, then record it on the
+Register as Tax transfer (set aside) or Tax payment (paid). Recording it lowers
+the amount to transfer.

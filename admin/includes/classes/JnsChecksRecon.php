@@ -657,4 +657,33 @@ class JnsChecksRecon
             'payroll_cost_cents'=>$payrollCost,'payroll_gross_cents'=>(int)$pay['gross'],'payroll_runs_n'=>(int)$pay['runs'],
             'net_store_profit_cents'=>$gross-$billsPaid-$payrollCost];
     }
+
+    public static function taxReserve(): array
+    {
+        $today=JnsChecksManager::today();
+        $d=new DateTime($today);
+        $weekStart=(clone $d)->modify('monday this week')->format('Y-m-d');
+        $weekEnd=(clone $d)->modify('monday next week')->format('Y-m-d');
+        $lastWeekStart=(clone $d)->modify('monday last week')->format('Y-m-d');
+        $monthStart=(clone $d)->modify('first day of this month')->format('Y-m-d');
+        $monthEnd=(clone $d)->modify('first day of next month')->format('Y-m-d');
+        $c=function($v){ return (int)round(((float)$v)*100); };
+        $collected=function($start,$end) use ($c){
+            try { $r=self::one("SELECT COUNT(*) n, COALESCE(SUM(o.order_tax),0) tax FROM orders o WHERE o.orders_status NOT IN (8,9,12) AND o.date_purchased>='$start 00:00:00' AND o.date_purchased<'$end 00:00:00'");
+            return ['cents'=>$c($r['tax']),'orders_n'=>(int)$r['n']]; } catch(Exception $e){ return ['cents'=>0,'orders_n'=>0]; }
+        };
+        $recorded=function($start,$end){
+            $r=self::one("SELECT COALESCE(SUM(-amount_cents),0) s, COUNT(*) n FROM jns_checks_register_entries WHERE type IN ('tax_transfer','tax_payment') AND status<>'void' AND entry_date>='$start' AND entry_date<'$end'");
+            return ['cents'=>(int)$r['s'],'n'=>(int)$r['n']];
+        };
+        $week=$collected($weekStart,$weekEnd); $lastWeek=$collected($lastWeekStart,$weekStart); $month=$collected($monthStart,$monthEnd);
+        $weekRec=$recorded($weekStart,$weekEnd); $monthRec=$recorded($monthStart,$monthEnd);
+        return ['week_start'=>$weekStart,'week_end'=>$weekEnd,'last_week_start'=>$lastWeekStart,'month_start'=>$monthStart,
+            'week_cents'=>$week['cents'],'week_orders_n'=>$week['orders_n'],
+            'last_week_cents'=>$lastWeek['cents'],'last_week_orders_n'=>$lastWeek['orders_n'],
+            'month_cents'=>$month['cents'],'month_orders_n'=>$month['orders_n'],
+            'week_recorded_cents'=>$weekRec['cents'],'week_recorded_n'=>$weekRec['n'],
+            'month_recorded_cents'=>$monthRec['cents'],'month_recorded_n'=>$monthRec['n'],
+            'to_transfer_cents'=>max(0,$month['cents']-$monthRec['cents'])];
+    }
 }

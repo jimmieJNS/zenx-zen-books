@@ -107,7 +107,7 @@ if ($_SERVER['REQUEST_METHOD']==='POST') {
         $view='register';
     } elseif ($action==='register_add') {
         $type=(string)$_POST['type']; $amt=JnsChecksManager::cents($_POST['amount']);
-        if (in_array($type,['fee','withdrawal'],true)) $amt=-abs($amt); else $amt=abs($amt);
+        if (in_array($type,['fee','withdrawal','tax_transfer','tax_payment'],true)) $amt=-abs($amt); else $amt=abs($amt);
         JnsChecksManager::addRegisterEntry((int)$_POST['account_id'],(string)($_POST['entry_date']?:JnsChecksManager::today()),$type,(string)($_POST['payee']??''),(string)($_POST['memo']??''),$amt);
         $msg='Register entry added.'; $view='register';
     } elseif ($action==='confirm_deposit') {
@@ -331,6 +331,21 @@ Cancelled/refunded/quote orders excluded. Read-only: nothing in orders is change
 <?php endif; ?>
 </div>
 </div>
+<div style="flex:1;min-width:320px">
+<?php $tr=JnsChecksRecon::taxReserve(); ?>
+<div class="zb-card"><h3>Tax reserve — set aside, do not spend</h3>
+<table>
+<tr><td>Sales tax collected this week (Mon <?php echo zb_e($tr['week_start']); ?>, <?php echo $tr['week_orders_n']; ?> orders)</td><td class="r"><?php echo JnsChecksManager::money($tr['week_cents']); ?></td></tr>
+<tr><td>Sales tax collected last week (<?php echo $tr['last_week_orders_n']; ?> orders)</td><td class="r"><?php echo JnsChecksManager::money($tr['last_week_cents']); ?></td></tr>
+<tr><td>Sales tax collected this month (<?php echo $tr['month_orders_n']; ?> orders)</td><td class="r"><?php echo JnsChecksManager::money($tr['month_cents']); ?></td></tr>
+<tr><td>Less tax transfers/payments recorded this month (<?php echo $tr['month_recorded_n']; ?>)</td><td class="r">−<?php echo JnsChecksManager::money($tr['month_recorded_cents']); ?></td></tr>
+<tr><td><strong>Amount to set aside / transfer now</strong></td><td class="r"><span class="zb-big"><?php echo JnsChecksManager::money($tr['to_transfer_cents']); ?></span></td></tr>
+</table>
+<p><small>At the end of the week, transfer the tax money over so it is not spent, then record it on the
+<a href="<?php echo zb_url('register'); ?>">Register</a> as <strong>Tax transfer</strong> (set aside) or <strong>Tax payment</strong> (paid to the state).
+Recording it lowers the amount above. Cancelled/refunded/quote orders excluded.</small></p>
+</div>
+</div>
 </div>
 
 <?php elseif ($view==='vendors'): ?>
@@ -401,10 +416,10 @@ Account <select name="account_id"><?php foreach($accounts as $a): ?><option valu
 <input name="amount" value="<?php echo number_format($s['cents']/100,2,'.',''); ?>" size="10"> <button>Confirm deposit</button></form></td><td></td></tr><?php endforeach; ?>
 </table><small>Adjust the amount to the actual bank deposit (card fees, cash float) before confirming. Nothing posts until you confirm.</small></div><?php endif; ?>
 
-<div class="zb-card"><h3>Add deposit / fee / withdrawal</h3>
+<div class="zb-card"><h3>Add deposit / fee / withdrawal / tax</h3>
 <form method="post"><?php echo $tokenField; ?><input type="hidden" name="zb_action" value="register_add"><input type="hidden" name="account_id" value="<?php echo $accountId; ?>">
 Date <input type="date" name="entry_date" value="<?php echo JnsChecksManager::today(); ?>">
-Type <select name="type"><option value="deposit">Deposit</option><option value="fee">Bank fee</option><option value="withdrawal">Withdrawal / debit</option><option value="interest">Interest</option><option value="adjustment">Adjustment</option></select>
+Type <select name="type"><option value="deposit">Deposit</option><option value="fee">Bank fee</option><option value="withdrawal">Withdrawal / debit</option><option value="interest">Interest</option><option value="adjustment">Adjustment</option><option value="tax_transfer">Tax transfer (set aside)</option><option value="tax_payment">Tax payment</option></select>
 Payee/source <input name="payee"> Amount $ <input name="amount" required size="10"> Memo <input name="memo">
 <button>Add</button></form></div>
 
