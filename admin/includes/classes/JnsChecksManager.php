@@ -294,6 +294,44 @@ class JnsChecksManager
         return [$paymentIds,''];
     }
 
+    /**
+     * Preview only: validate/group exactly like payRun and return pseudo-payments
+     * for the PDF renderer. No payment, allocation, register, bill-status, or
+     * next-check-number writes — previewing consumes nothing.
+     * Returns [payments, error]
+     */
+    public static function previewPayments(int $accountId, string $date, array $items, string $method='check'): array {
+        if (!self::canMoney()) return [[],'Your admin profile is not allowed to print/pay checks.'];
+        if ($method!=='check') return [[],'Preview is for printed checks — pick Method: Check (print), or just Record the ACH/card/cash payment instead.'];
+        $byVendor=[];
+        foreach ($items as $billId=>$it) {
+            $pay=(int)$it['pay']; $disc=(int)($it['discount']??0);
+            if ($pay===0 && $disc===0) continue;
+            $b=self::bill((int)$billId); if (!$b) return [[],'Bill #'.$billId.' not found.'];
+            $bal=(int)$b['amount_cents']-(int)$b['amount_paid_cents'];
+            if ($bal>0 && $pay+$disc>$bal) return [[],'Payment exceeds balance on invoice '.$b['invoice_number'].'.'];
+            if ($bal<0 && $pay<$bal) return [[],'Credit applied exceeds credit on invoice '.$b['invoice_number'].'.'];
+            $byVendor[(int)$b['vendor_id']][]=['bill'=>$b,'pay'=>$pay,'discount'=>$disc];
+        }
+        if (!$byVendor) return [[],'Type a Pay amount on at least one bill to preview.'];
+        if (!self::account($accountId)) return [[],'Pick a bank account.'];
+        $payments=[];
+        foreach ($byVendor as $vid=>$lines) {
+            $total=array_sum(array_column($lines,'pay'));
+            if ($total<=0) return [[],'Check total for a vendor is zero or negative — carry the credit forward instead.'];
+            $v=self::vendor($vid);
+            $allocs=[];
+            foreach ($lines as $l) $allocs[]=['invoice_number'=>$l['bill']['invoice_number'],'bill_date'=>$l['bill']['bill_date'],'bill_amount'=>(int)$l['bill']['amount_cents'],'discount_cents'=>$l['discount'],'amount_cents'=>$l['pay']];
+            $payments[]=['payment_id'=>0,'account_id'=>$accountId,'vendor_id'=>$vid,'payment_date'=>$date,
+                'method'=>'check','check_number'=>null,'amount_cents'=>$total,
+                'memo'=>!empty($v['account_number']) ? 'Acct #'.$v['account_number'] : '',
+                'vendor_name'=>$v['name'],'remit_name'=>$v['remit_name'],'address1'=>$v['address1'],'address2'=>$v['address2'],
+                'city'=>$v['city'],'state'=>$v['state'],'postcode'=>$v['postcode'],'account_number'=>$v['account_number'],
+                '_allocations'=>$allocs];
+        }
+        return [$payments,''];
+    }
+
     public static function payment(int $id) { return self::one("SELECT p.*, v.name AS vendor_name, v.remit_name, v.address1, v.address2, v.city, v.state, v.postcode, v.account_number FROM jns_checks_payments p JOIN jns_checks_vendors v ON v.vendor_id=p.vendor_id WHERE p.payment_id=$id"); }
     public static function payments(array $ids): array { if(!$ids) return []; return self::rows("SELECT p.*, v.name AS vendor_name, v.remit_name, v.address1, v.address2, v.city, v.state, v.postcode, v.account_number FROM jns_checks_payments p JOIN jns_checks_vendors v ON v.vendor_id=p.vendor_id WHERE p.payment_id IN (".implode(',',array_map('intval',$ids)).") ORDER BY p.check_number, p.payment_id"); }
     public static function allocations(int $paymentId): array { return self::rows("SELECT a.*, b.invoice_number, b.bill_date, b.amount_cents AS bill_amount FROM jns_checks_payment_allocations a JOIN jns_checks_bills b ON b.bill_id=a.bill_id WHERE a.payment_id=$paymentId ORDER BY b.bill_date"); }

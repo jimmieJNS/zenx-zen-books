@@ -19,7 +19,7 @@ $view = (string)($_GET['view'] ?? 'dashboard');
 $tokenField = zen_draw_hidden_field('securityToken', $_SESSION['securityToken'] ?? '');
 
 // PDF / file downloads (GET, permission-checked)
-if (in_array($view,['check_pdf','align_pdf','bill_file','statement_file','csv','payroll_pdf'],true)) {
+if (in_array($view,['check_pdf','align_pdf','bill_file','statement_file','csv','payroll_pdf','export'],true)) {
     if (!JnsChecksManager::canMoney() && $view!=='bill_file') { echo 'Not allowed for your admin profile.'; exit; }
     if ($view==='align_pdf') {
         header('Content-Type: application/pdf'); header('Content-Disposition: inline; filename="zen-books-alignment.pdf"');
@@ -34,6 +34,15 @@ if (in_array($view,['check_pdf','align_pdf','bill_file','statement_file','csv','
         header('Content-Type: '.$mime);
         header('Content-Disposition: attachment; filename="'.basename($f['original_filename']).'"');
         readfile($path); exit;
+    }
+    if ($view==='export') {
+        $format=(string)($_GET['format']??'quickbooks_iif');
+        $from=(string)($_GET['from']??''); $to=(string)($_GET['to']??'');
+        [$fname,$content,$mime,$err]=JnsChecksRecon::accountingExport($format,(int)($_GET['account_id']??0),$from,$to);
+        if ($err) { echo zb_e($err); exit; }
+        JnsChecksManager::audit('accounting_export','report',0,['format'=>$format,'account_id'=>(int)($_GET['account_id']??0),'from'=>$from,'to'=>$to]);
+        header('Content-Type: '.$mime); header('Content-Disposition: attachment; filename="'.$fname.'"');
+        echo $content; exit;
     }
     if ($view==='csv') {
         $report=(string)($_GET['report']??'');
@@ -64,7 +73,8 @@ if (in_array($view,['check_pdf','align_pdf','bill_file','statement_file','csv','
         $mime=['pdf'=>'application/pdf','jpg'=>'image/jpeg','jpeg'=>'image/jpeg','png'=>'image/png','eml'=>'message/rfc822','msg'=>'application/vnd.ms-outlook'][$ext]??'application/octet-stream';
         header('Content-Type: '.$mime);
         header('X-Content-Type-Options: nosniff');
-        header('Content-Disposition: '.(in_array($ext,['eml','msg'],true)?'attachment':'inline').'; filename="'.str_replace(['"',"","
+        header('Content-Disposition: '.(in_array($ext,['eml','msg'],true)?'attachment':'inline').'; filename="'.str_replace(['"',"
+","
 "],'',basename($f['original_filename'])).'"');
         readfile($path); exit;
     }
@@ -79,7 +89,25 @@ if ($_SERVER['REQUEST_METHOD']==='POST') {
     zb_token();
     $action=(string)($_POST['zb_action']??'');
     $msg=''; $err='';
-    if ($action==='add_vendor') {
+    if ($action==='pay_preview') {
+        $items=[];
+        foreach ((array)($_POST['pay']??[]) as $billId=>$amt) {
+            if (trim((string)$amt)==='') continue;
+            $items[(int)$billId]=['pay'=>JnsChecksManager::cents($amt),'discount'=>JnsChecksManager::cents($_POST['discount'][$billId]??'0')];
+        }
+        $pdate=preg_match('/^\d{4}-\d{2}-\d{2}$/',(string)($_POST['payment_date']??'')) ? (string)$_POST['payment_date'] : JnsChecksManager::today();
+        [$payments,$err]=JnsChecksManager::previewPayments((int)$_POST['account_id'],$pdate,$items,(string)($_POST['method']??'check'));
+        if ($err) { $messageStack->add_session($err,'error'); zen_redirect(zb_url('pay')); }
+        JnsChecksManager::audit('check_preview','payment',0,['vendors'=>array_map(fn($p)=>['vendor_id'=>(int)$p['vendor_id'],'amount_cents'=>(int)$p['amount_cents']],$payments),'style'=>JnsChecksPdf::validStyle($_POST['check_style']??null)]);
+        header('Content-Type: application/pdf'); header('Content-Disposition: inline; filename="zen-books-check-preview.pdf"');
+        echo JnsChecksPdf::render($payments, $_POST['check_style']??null, true); exit;
+    } elseif ($action==='run_preview') {
+        [$items,$err]=JnsChecksPayroll::previewItems((int)$_POST['run_id']);
+        if ($err) { $messageStack->add_session($err,'error'); zen_redirect(zb_url('payroll_run','run_id='.(int)$_POST['run_id'])); }
+        JnsChecksManager::audit('payroll_check_preview','pay_run',(int)$_POST['run_id'],['items'=>count($items),'style'=>JnsChecksPdf::validStyle($_POST['check_style']??null)]);
+        header('Content-Type: application/pdf'); header('Content-Disposition: inline; filename="zen-books-payroll-preview.pdf"');
+        echo JnsChecksPdf::renderPayroll($items, $_POST['check_style']??null, true); exit;
+    } elseif ($action==='add_vendor') {
         if (trim((string)($_POST['name']??''))==='') $err='Vendor name required.';
         else { JnsChecksManager::addVendor($_POST); $msg='Vendor added.'; }
         $view='vendors';
@@ -432,7 +460,7 @@ Method <select name="method"><option value="check">Check (print)</option><option
 <td><input name="discount[<?php echo (int)$b['bill_id']; ?>]" size="8" placeholder="0.00"></td></tr><?php endforeach; ?>
 </table>
 <p><small>Leave Pay blank to skip a bill. Pay less than the balance for a partial payment. Credits (negative balance) reduce the vendor's check.</small></p>
-<button type="submit">Record &amp; Print Checks</button></form></div>
+<button type="submit" name="zb_action" value="pay_preview" formtarget="_blank">Preview check (no record)</button> <button type="submit" name="zb_action" value="pay_run">Record &amp; Print Checks</button> <small>Preview opens a watermarked PDF first — no check number used, nothing recorded, bills stay open. Record &amp; Print is the real thing.</small></form></div>
 
 <?php elseif ($view==='printed'): $ids=array_filter(array_map('intval',explode(',',(string)($_GET['ids']??'')))); ?>
 <div class="zb-card"><h2>Checks recorded</h2>
@@ -696,6 +724,21 @@ Year <input name="year" value="<?php echo $year; ?>" size="6"> Account
 <a href="<?php echo zb_url('csv','report=w2&year='.$year); ?>">W-2 data CSV</a>
 <br><small>CSV downloads are profile-gated and audit-logged.</small></p></div>
 
+<div class="zb-card"><h3>Export for your accountant</h3>
+<form method="get" target="_blank"><input type="hidden" name="cmd" value="jns_checks"><input type="hidden" name="view" value="export">
+<p>Format <select name="format"><?php foreach(JnsChecksRecon::exportFormats() as $fk=>$fl): ?><option value="<?php echo $fk; ?>"><?php echo zb_e($fl); ?></option><?php endforeach; ?></select>
+Account <select name="account_id"><?php foreach($accounts as $a): ?><option value="<?php echo (int)$a['account_id']; ?>" <?php echo $accountId===(int)$a['account_id']?'selected':''; ?>><?php echo zb_e($a['name']); ?></option><?php endforeach; ?></select>
+From <input type="date" name="from" value="<?php echo $year; ?>-01-01">
+To <input type="date" name="to" value="<?php echo $year===(int)date('Y')?JnsChecksManager::today():$year.'-12-31'; ?>">
+<button><strong>Download export</strong></button></p>
+<p><small>QuickBooks IIF carries bills + checks + deposits (double-entry, for QuickBooks Desktop:
+File &gt; Utilities &gt; Import &gt; IIF Files). QuickBooks Online / Xero / Sage CSV and OFX/QFX carry
+bank transactions only (checks, deposits, fees, payroll) — open bills are not bank transactions.
+Generic CSV carries everything for a spreadsheet. Import each date range <strong>once</strong> —
+re-importing the same file duplicates transactions. Back up the accounting file first, and if the
+accountant's bank/expense account names differ, they can rename accounts after import or find/replace
+the account name in the IIF text file before importing. Downloads are audit-logged.</small></p></form></div>
+
 <div class="zb-card"><h3>AP aging (by due date, as of <?php echo JnsChecksManager::today(); ?>)</h3>
 <table><tr><th>Vendor</th><th class="r">Current</th><th class="r">1–30</th><th class="r">31–60</th><th class="r">61–90</th><th class="r">90+</th><th class="r">Total</th></tr>
 <?php $tot=['current'=>0,'d1_30'=>0,'d31_60'=>0,'d61_90'=>0,'d90p'=>0,'total'=>0];
@@ -897,8 +940,9 @@ Other earning <input name="other_label" size="14" placeholder="label"> $ <input 
 Starting check # <input name="start_check" value="<?php echo (int)($acct['next_check_number']??1001); ?>" size="8">
 Check style <select name="check_style"><?php foreach(JnsChecksPdf::styles() as $sk=>$sl): ?>
 <option value="<?php echo $sk; ?>" <?php echo JnsChecksPdf::defaultStyle()===$sk?'selected':''; ?>><?php echo zb_e($sl); ?></option><?php endforeach; ?></select>
-<button onclick="return confirm('Finalize payroll? Checks are recorded in the register with these numbers.');">Finalize payroll</button>
-<small>Review totals above first. Finalizing issues sequential check numbers into the register.</small></form></div>
+<button type="submit" name="zb_action" value="run_preview" formtarget="_blank">Preview checks (no record)</button>
+<button type="submit" name="zb_action" value="run_finalize" onclick="return confirm('Finalize payroll? Checks are recorded in the register with these numbers.');">Finalize payroll</button>
+<small>Preview opens a watermarked PDF first — no check number used, run stays draft, nothing in the register. Review totals above, then Finalize issues sequential check numbers into the register.</small></form></div>
 <?php else: ?>
 <div class="zb-card"><h3>Print payroll checks + pay stubs</h3>
 <form method="get" target="_blank"><input type="hidden" name="cmd" value="jns_checks"><input type="hidden" name="view" value="payroll_pdf">

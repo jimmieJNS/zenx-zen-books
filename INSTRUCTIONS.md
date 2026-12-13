@@ -5,8 +5,10 @@ Tools > Zen Books. Dashboard: bank available balance + store profit
 2. Bills: enter invoice #, amount, dates; attach the bill PDF/photo/email (.eml/.msg) if you have it.
    Same vendor + invoice # twice is blocked. Credit memo = negative amount.
 3. Pay Bills: type the amount to pay per bill (blank = skip, less = partial),
-   pick account, starting check number, date, and check style. Record & Print,
-   open the PDF, load stock, print at 100% / Actual size.
+   pick account, starting check number, date, and check style. Preview check
+   first if you want to see it — watermarked PDF, no check number used, nothing
+   recorded. Then Record & Print, open the PDF, load stock, print at 100% /
+   Actual size.
 4. Register: every check/deposit/fee with running balance. Void needs a reason
    and reopens the bills; Reprint voids and reissues with a new number.
    Confirm suggested deposits only after adjusting to the real bank deposit.
@@ -19,6 +21,7 @@ Tools > Zen Books. Dashboard: bank available balance + store profit
 7. Payroll: add employees (own names, W-4, rate/salary, frequency, overtime),
    recurring earnings/deductions, create a pay run, import Time Clock hours or
    type them, add bonus/commission, review gross-to-net + tax liability,
+   Preview checks (watermarked, no check number used, run stays draft), then
    finalize to issue payroll checks with pay stubs. Federal withholding is an
    ESTIMATE — verify tax settings with your accountant / IRS Pub 15-T.
 8. Settings: allowed profiles, signature on/off, opening balance, next check
@@ -33,3 +36,16 @@ last week, and this month, minus tax transfers/payments recorded this month.
 Transfer the amount shown at week's end so it is not spent, then record it on the
 Register as Tax transfer (set aside) or Tax payment (paid). Recording it lowers
 the amount to transfer.
+
+## Accounting-system export
+
+Reports > Export for your accountant: pick format, bank account, and date
+range. QuickBooks Desktop IIF carries bills + checks + deposits as balanced
+double-entry (File > Utilities > Import > IIF Files); bills book to Accounts
+Payable / Uncategorized Expense (or the bill category), bill payments clear
+Accounts Payable, deposits to Uncategorized Income, payroll to Payroll
+Expenses — re-code Uncategorized after import. QuickBooks Online CSV
+(Date, Description, Amount), Xero CSV, Sage CSV, and OFX/QFX carry bank
+transactions only; open bills ride in the IIF and generic CSV. Import each
+date range once only (re-importing duplicates), back up the accounting file
+first, and rename/merge accounts after import if names differ.

@@ -314,6 +314,23 @@ class JnsChecksPayroll
         return $t;
     }
     /**
+     * Preview only: draft-run items for a watermarked PDF. No finalize, no
+     * register entry, no check number consumed.
+     * Returns [items, error]
+     */
+    public static function previewItems(int $runId): array
+    {
+        if (!JnsChecksManager::canMoney()) return [[],'Not allowed for your admin profile.'];
+        $run=self::run($runId); if (!$run) return [[],'Pay run not found.'];
+        if ($run['status']!=='draft') return [[],'This run is already '.$run['status'].' — open the payroll check PDF instead of previewing.'];
+        $items=array_values(array_filter(self::runItems($runId),fn($i)=>$i['status']!=='void'));
+        if (!$items) return [[],'Add at least one employee before previewing.'];
+        foreach($items as $i){
+            if ((int)$i['net_cents']<=0) return [[],'Net pay for '.$i['employee_name'].' is not positive — fix the item before previewing.'];
+        }
+        return [$items,''];
+    }
+    /**
      * Finalize: issue payroll checks into the register with sequential numbers.
      * Returns [item_ids, error]
      */

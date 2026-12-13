@@ -82,8 +82,21 @@ class JnsChecksPdf
             default: return 0.0;
         }
     }
-    /** Vendor checks. $payments rows from JnsChecksManager::payments(). */
-    public static function render(array $payments, $style=null): string
+    /** Big PREVIEW marks so a preview can never pass as a real check. */
+    private static function watermark($pdf): void
+    {
+        $pdf->SetTextColor(205,205,205);
+        $pdf->SetFont('Helvetica','B',46);
+        foreach([1.15,4.65,8.15] as $y){ $pdf->SetXY(0.5,$y); $pdf->Cell(7.5,0.85,'PREVIEW',0,0,'C'); }
+        $pdf->SetTextColor(180,0,0);
+        $pdf->SetFont('Helvetica','B',13);
+        $pdf->SetXY(0.5,0.16); $pdf->Cell(7.5,0.3,'PREVIEW - NOT A CHECK - DO NOT CASH',0,0,'C');
+        $pdf->SetXY(0.5,10.58); $pdf->Cell(7.5,0.3,'PREVIEW - NOT A CHECK - DO NOT CASH',0,0,'C');
+        $pdf->SetTextColor(0,0,0);
+    }
+    /** Vendor checks. $payments rows from JnsChecksManager::payments();
+     * $preview=true renders watermarked pseudo-payments (no check number). */
+    public static function render(array $payments, $style=null, bool $preview=false): string
     {
         $style=self::validStyle($style ?: self::defaultStyle());
         $pdf=self::newPdf(); $sig=self::sigPath();
@@ -101,7 +114,7 @@ class JnsChecksPdf
             if ($style==='three_per_page' || $style==='wallet') {
                 // no stub: put invoice numbers in the memo line (minimal)
                 $invs=[];
-                foreach(JnsChecksManager::allocations((int)$p['payment_id']) as $a) $invs[]=$a['invoice_number'];
+                foreach(($p['_allocations'] ?? JnsChecksManager::allocations((int)$p['payment_id'])) as $a) $invs[]=$a['invoice_number'];
                 if ($invs) $memo=trim($memo.' Inv: '.implode(', ',$invs));
                 $top=$style==='three_per_page' ? ($i%3)*3.5 : 0.0;
                 self::drawCheck($pdf,$top,$ox,$oy,$payee,$amt,$date,substr($memo,0,70),$addr,$sig,$style==='wallet'?6.0:8.5);
@@ -111,14 +124,14 @@ class JnsChecksPdf
                     $pdf->SetFont('Helvetica','B',11);
                     $pdf->SetXY(0.6,$stubTop); $pdf->Cell(5,0.3,$payee);
                     $pdf->SetFont('Helvetica','',10);
-                    $pdf->SetXY(5.6,$stubTop); $pdf->Cell(2.3,0.3,'Check #'.($p['check_number']??'').'  '.$date,0,0,'R');
+                    $pdf->SetXY(5.6,$stubTop); $pdf->Cell(2.3,0.3,($preview?'PREVIEW (no check #)':'Check #'.($p['check_number']??'')).'  '.$date,0,0,'R');
                     $y=$stubTop+0.45;
                     $pdf->SetFont('Helvetica','B',9);
                     foreach([['Invoice',0.6,2.2],['Date',2.9,1.2],['Bill amount',4.2,1.3],['Discount',5.6,1.1],['Paid',6.8,1.1]] as [$h,$x,$w]){
                         $pdf->SetXY($x,$y); $pdf->Cell($w,0.25,$h,0,0,$x>4?'R':'L');
                     }
                     $y+=0.3; $pdf->SetFont('Helvetica','',10);
-                    foreach(JnsChecksManager::allocations((int)$p['payment_id']) as $a){
+                    foreach(($p['_allocations'] ?? JnsChecksManager::allocations((int)$p['payment_id'])) as $a){
                         $pdf->SetXY(0.6,$y); $pdf->Cell(2.2,0.25,$a['invoice_number']);
                         $pdf->SetXY(2.9,$y); $pdf->Cell(1.2,0.25,date('m/d/Y',strtotime($a['bill_date'])));
                         $pdf->SetXY(4.2,$y); $pdf->Cell(1.3,0.25,number_format(((int)$a['bill_amount'])/100,2),0,0,'R');
@@ -131,13 +144,14 @@ class JnsChecksPdf
                     if (!empty($p['account_number'])){ $pdf->SetFont('Helvetica','',9); $pdf->SetXY(0.6,$stubTop+2.85); $pdf->Cell(4,0.3,'Account #'.$p['account_number']); }
                 }
             }
+            if ($preview && (($i+1)%$perPage===0 || $i===count($payments)-1)) self::watermark($pdf);
             $i++;
         }
-        if (!$payments) $pdf->AddPage();
+        if (!$payments) { $pdf->AddPage(); if ($preview) self::watermark($pdf); }
         return $pdf->Output('S');
     }
     /** Payroll checks with pay stub. $items = pay_run_items joined with employee/run info. */
-    public static function renderPayroll(array $items, $style=null): string
+    public static function renderPayroll(array $items, $style=null, bool $preview=false): string
     {
         $style=self::validStyle($style ?: self::defaultStyle());
         $pdf=self::newPdf(); $sig=self::sigPath();
@@ -160,9 +174,10 @@ class JnsChecksPdf
             } else {
                 self::drawCheck($pdf,self::checkTop($style),$ox,$oy,$payee,$amt,$date,$memo,$addr,$sig);
                 foreach(self::stubTops($style) as $stubTop){
-                    self::drawPayStub($pdf,$stubTop,$it,$emp,$run);
+                    self::drawPayStub($pdf,$stubTop,$it,$emp,$run,$preview);
                 }
             }
+            if ($preview && (($i+1)%$perPage===0 || $i===count($items)-1)) self::watermark($pdf);
             $i++;
         }
         // separate stub summary pages for no-stub styles
@@ -171,19 +186,20 @@ class JnsChecksPdf
             $emp=JnsChecksPayroll::employee((int)$it['employee_id']);
             $pdf->AddPage();
             $pdf->SetFont('Helvetica','B',13); $pdf->SetXY(0.6,0.4);
-            $pdf->Cell(7,0.3,'Pay stub — '.$emp['name'].' (check #'.$it['check_number'].')');
-            self::drawPayStub($pdf,0.9,$it,$emp,$run);
+            $pdf->Cell(7,0.3,'Pay stub — '.$emp['name'].' '.($preview?'(PREVIEW, no check #)':'(check #'.$it['check_number'].')'));
+            self::drawPayStub($pdf,0.9,$it,$emp,$run,$preview);
+            if ($preview) self::watermark($pdf);
         }
-        if (!$items) $pdf->AddPage();
+        if (!$items) { $pdf->AddPage(); if ($preview) self::watermark($pdf); }
         return $pdf->Output('S');
     }
-    private static function drawPayStub($pdf, float $stubTop, array $it, array $emp, array $run): void
+    private static function drawPayStub($pdf, float $stubTop, array $it, array $emp, array $run, bool $preview=false): void
     {
         $m=function($c){ return number_format(((int)$c)/100,2); };
         $pdf->SetFont('Helvetica','B',11);
         $pdf->SetXY(0.6,$stubTop); $pdf->Cell(5,0.3,$emp['name']);
         $pdf->SetFont('Helvetica','',10);
-        $pdf->SetXY(4.6,$stubTop); $pdf->Cell(3.3,0.3,'Check #'.$it['check_number'].'  Pay date '.date('m/d/Y',strtotime($run['pay_date'])),0,0,'R');
+        $pdf->SetXY(4.6,$stubTop); $pdf->Cell(3.3,0.3,($preview?'PREVIEW (no check #)':'Check #'.$it['check_number']).'  Pay date '.date('m/d/Y',strtotime($run['pay_date'])),0,0,'R');
         $pdf->SetXY(0.6,$stubTop+0.3); $pdf->Cell(7,0.25,'Pay period '.$run['period_start'].' to '.$run['period_end']);
         $y=$stubTop+0.62;
         $left=[]; $right=[];

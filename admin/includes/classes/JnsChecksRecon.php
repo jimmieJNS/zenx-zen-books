@@ -557,6 +557,222 @@ class JnsChecksRecon
     {
         return self::rows("SELECT *, DATEDIFF('".JnsChecksManager::today()."', entry_date) AS age_days FROM jns_checks_register_entries WHERE account_id=$accountId AND type='check' AND status='uncleared' ORDER BY entry_date, check_number");
     }
+    // ---------------- Accounting-system exports ----------------
+    public static function exportFormats(): array
+    {
+        return [
+            'quickbooks_iif' => 'QuickBooks Desktop — IIF (bills, checks, deposits)',
+            'quickbooks_online_csv' => 'QuickBooks Online — CSV (bank transactions)',
+            'xero_csv' => 'Xero — CSV (bank statement)',
+            'sage_csv' => 'Sage Accounting — CSV (bank transactions)',
+            'generic_csv' => 'Generic CSV (everything, for a spreadsheet)',
+            'ofx' => 'OFX (bank statement)',
+            'qfx' => 'QFX (Quicken / QuickBooks Web Connect)',
+        ];
+    }
+    private static function expDec(int $cents): string { return number_format($cents/100,2,'.',''); }
+    private static function expDateUS($d): string { $t=strtotime((string)$d); return $t?date('m/d/Y',$t):''; }
+    private static function expClean($s, int $max=0): string
+    {
+        $s=str_replace(["\t","\r","\n"],' ',(string)$s);
+        $s=str_replace(['—','–'],'-',$s);
+        if (function_exists('iconv')) { $t=@iconv('UTF-8','ASCII//TRANSLIT//IGNORE',$s); if ($t!==false) $s=$t; }
+        $s=trim(preg_replace('/\s+/',' ',$s));
+        return $max>0 ? substr($s,0,$max) : $s;
+    }
+    private static function expName($s): string { return self::expClean(str_replace(':',' -',(string)$s),120); }
+    /** Bank entries + bills in a date range, shared by every export format. */
+    private static function exportData(int $accountId, string $from, string $to): array
+    {
+        $entries=self::rows("SELECT e.*, p.method AS pay_method, p.vendor_id AS pay_vendor_id, v.name AS vendor_name, v.remit_name, v.address1 AS v_address1, v.address2 AS v_address2, v.city AS v_city, v.state AS v_state, v.postcode AS v_postcode FROM jns_checks_register_entries e LEFT JOIN jns_checks_payments p ON p.payment_id=e.payment_id LEFT JOIN jns_checks_vendors v ON v.vendor_id=p.vendor_id WHERE e.account_id=$accountId AND e.entry_date>='$from' AND e.entry_date<='$to' AND e.status<>'void' ORDER BY e.entry_date, e.entry_id");
+        $bills=self::rows("SELECT b.*, v.name AS vendor_name, v.remit_name, v.address1 AS v_address1, v.address2 AS v_address2, v.city AS v_city, v.state AS v_state, v.postcode AS v_postcode, v.phone AS v_phone, v.email AS v_email, v.default_terms_days, v.default_category FROM jns_checks_bills b JOIN jns_checks_vendors v ON v.vendor_id=b.vendor_id WHERE b.bill_date>='$from' AND b.bill_date<='$to' AND b.status<>'void' ORDER BY b.bill_date, b.bill_id");
+        $allocs=[];
+        $payIds=array_filter(array_map(fn($e)=>(int)($e['payment_id']??0),$entries));
+        if ($payIds) {
+            foreach(self::rows("SELECT a.*, b.invoice_number FROM jns_checks_payment_allocations a JOIN jns_checks_bills b ON b.bill_id=a.bill_id WHERE a.payment_id IN (".implode(',',$payIds).") ORDER BY a.allocation_id") as $a) $allocs[(int)$a['payment_id']][]=$a;
+        }
+        $lines=[];
+        if ($bills) {
+            $billIds=array_map(fn($b)=>(int)$b['bill_id'],$bills);
+            foreach(self::rows("SELECT * FROM jns_checks_bill_lines WHERE bill_id IN (".implode(',',$billIds).") ORDER BY line_id") as $l) $lines[(int)$l['bill_id']][]=$l;
+        }
+        return [$entries,$bills,$allocs,$lines];
+    }
+    private static function expDescription(array $e, array $allocs): string
+    {
+        $payee=trim((string)($e['vendor_name'] ?: $e['payee_or_source']));
+        $bits=[];
+        if ($payee!=='') $bits[]=$payee;
+        if (!empty($e['check_number'])) $bits[]='Check #'.(int)$e['check_number'];
+        elseif (!empty($e['pay_method']) && $e['pay_method']!=='check') $bits[]=strtoupper((string)$e['pay_method']).' payment';
+        elseif (!empty($e['type'])) $bits[]=ucfirst(str_replace('_',' ',(string)$e['type']));
+        $pid=(int)($e['payment_id']??0);
+        if ($pid && !empty($allocs[$pid])) $bits[]='Inv '.implode(', ',array_map(fn($a)=>$a['invoice_number'],$allocs[$pid]));
+        if (trim((string)($e['memo']??''))!=='') $bits[]=trim((string)$e['memo']);
+        $desc=self::expClean(implode(' - ',$bits),255);
+        return $desc!=='' ? $desc : 'Zen Books transaction';
+    }
+    /**
+     * Build an accounting-system export. Returns [filename, content, mime, error].
+     * IIF is full double-entry (bills + bank). CSV/OFX bank formats carry bank
+     * transactions only (checks/deposits/fees/payroll); open bills are not bank
+     * transactions, so they ride in IIF and the generic CSV instead.
+     */
+    public static function accountingExport(string $format, int $accountId, string $from, string $to): array
+    {
+        if (!isset(self::exportFormats()[$format])) return ['','','','Pick an export format.'];
+        if (!JnsChecksManager::validDate($from) || !JnsChecksManager::validDate($to)) return ['','','','Pick a valid date range.'];
+        if ($from>$to) return ['','','','From date is after To date.'];
+        $acct=JnsChecksManager::account($accountId);
+        if (!$acct) return ['','','','Pick a bank account.'];
+        [$entries,$bills,$allocs,$lines]=self::exportData($accountId,$from,$to);
+        $bankName=self::expName($acct['name'] ?: 'Checking');
+        $stamp=str_replace('-','',$from).'-'.str_replace('-','',$to);
+        $csv=function(array $rows): string {
+            $out=fopen('php://temp','r+');
+            foreach($rows as $r) fputcsv($out,$r);
+            rewind($out); $s=stream_get_contents($out); fclose($out); return $s;
+        };
+
+        if ($format==='quickbooks_online_csv' || $format==='sage_csv') {
+            // Intuit 3-column layout (Date, Description, Amount) — Sage Accounting
+            // accepts the same 3 columns in the same order.
+            $rows=[['Date','Description','Amount']];
+            foreach($entries as $e) $rows[]=[self::expDateUS($e['entry_date']),self::expDescription($e,$allocs),self::expDec((int)$e['amount_cents'])];
+            $label=$format==='sage_csv'?'sage':'quickbooks-online';
+            return ['zen-books-'.$label.'-'.$stamp.'.csv',$csv($rows),'text/csv',''];
+        }
+        if ($format==='xero_csv') {
+            $rows=[['*Date','*Amount','Payee','Description','Reference','Check number']];
+            foreach($entries as $e) {
+                $pid=(int)($e['payment_id']??0);
+                $ref=($pid && !empty($allocs[$pid])) ? 'Inv '.implode(', ',array_map(fn($a)=>$a['invoice_number'],$allocs[$pid])) : (string)($e['source_ref']??'');
+                $rows[]=[self::expDateUS($e['entry_date']),self::expDec((int)$e['amount_cents']),
+                    self::expClean($e['vendor_name'] ?: $e['payee_or_source'],120),
+                    self::expClean(trim((string)($e['memo']??''))!==''?$e['memo']:ucfirst(str_replace('_',' ',(string)$e['type'])),255),
+                    self::expClean($ref,255),$e['check_number']??''];
+            }
+            return ['zen-books-xero-'.$stamp.'.csv',$csv($rows),'text/csv',''];
+        }
+        if ($format==='generic_csv') {
+            $rows=[['Date','Type','Payee','Description','Reference','Check Number','Amount','Account','Status']];
+            foreach($bills as $b) $rows[]=[$b['bill_date'],'Bill',$b['vendor_name'],
+                trim((string)($b['memo']??''))!==''?$b['memo']:'Vendor bill','Invoice '.$b['invoice_number'],'',
+                self::expDec(-(int)$b['amount_cents']),'Accounts Payable',$b['status']];
+            foreach($entries as $e) $rows[]=[$e['entry_date'],ucfirst(str_replace('_',' ',(string)$e['type'])),
+                $e['vendor_name'] ?: $e['payee_or_source'],self::expDescription($e,$allocs),
+                (string)($e['source_ref']??''),$e['check_number']??'',self::expDec((int)$e['amount_cents']),$bankName,$e['status']];
+            return ['zen-books-generic-'.$stamp.'.csv',$csv($rows),'text/csv',''];
+        }
+        if ($format==='ofx' || $format==='qfx') {
+            $esc=function($s){ return htmlspecialchars(self::expClean($s),ENT_QUOTES,'UTF-8'); };
+            $balRow=self::one("SELECT COALESCE(SUM(amount_cents),0) AS s FROM jns_checks_register_entries WHERE account_id=$accountId AND entry_date<='$to' AND status<>'void'");
+            $ledger=(int)($acct['opening_balance_cents']??0)+(int)($balRow['s']??0);
+            $acctId='ZENBOOKS'.$accountId.(!empty($acct['account_last4'])?'-'.$acct['account_last4']:'');
+            $o="OFXHEADER:100\r\nDATA:OFXSGML\r\nVERSION:102\r\nSECURITY:NONE\r\nENCODING:USASCII\r\nCHARSET:1252\r\nCOMPRESSION:NONE\r\nOLDFILEUID:NONE\r\nNEWFILEUID:NONE\r\n\r\n<OFX>\r\n";
+            $o.="<SIGNONMSGSRSV1>\r\n<SONRS>\r\n<STATUS>\r\n<CODE>0\r\n<SEVERITY>INFO\r\n</STATUS>\r\n";
+            $o.='<DTSERVER>'.date('YmdHis')."\r\n<LANGUAGE>ENG\r\n<FI>\r\n<ORG>Zen Books\r\n<FID>3000\r\n</FI>\r\n";
+            if ($format==='qfx') $o.="<INTU.BID>3000\r\n";
+            $o.="</SONRS>\r\n</SIGNONMSGSRSV1>\r\n<BANKMSGSRSV1>\r\n<STMTTRNRS>\r\n<TRNUID>1\r\n<STATUS>\r\n<CODE>0\r\n<SEVERITY>INFO\r\n</STATUS>\r\n<STMTRS>\r\n<CURDEF>USD\r\n";
+            $o.="<BANKACCTFROM>\r\n<BANKID>000000000\r\n<ACCTID>".$esc($acctId)."\r\n<ACCTTYPE>CHECKING\r\n</BANKACCTFROM>\r\n";
+            $o.='<BANKTRANLIST>'."\r\n".'<DTSTART>'.str_replace('-','',$from)."\r\n".'<DTEND>'.str_replace('-','',$to)."\r\n";
+            foreach($entries as $e){
+                $amt=(int)$e['amount_cents'];
+                $type=!empty($e['check_number'])?'CHECK':($e['type']==='fee'?'FEE':($e['type']==='interest'?'INT':($amt>=0?'CREDIT':'DEBIT')));
+                $o.="<STMTTRN>\r\n<TRNTYPE>".$type."\r\n";
+                $o.='<DTPOSTED>'.str_replace('-','',(string)$e['entry_date'])."\r\n";
+                $o.='<TRNAMT>'.self::expDec($amt)."\r\n";
+                $o.='<FITID>zenbooks-entry-'.(int)$e['entry_id']."\r\n";
+                if (!empty($e['check_number'])) $o.='<CHECKNUM>'.(int)$e['check_number']."\r\n";
+                $o.='<NAME>'.$esc(substr(self::expClean($e['vendor_name'] ?: $e['payee_or_source']),0,32))."\r\n";
+                $o.='<MEMO>'.$esc(substr(self::expDescription($e,$allocs),0,255))."\r\n";
+                $o.="</STMTTRN>\r\n";
+            }
+            $o.="</BANKTRANLIST>\r\n<LEDGERBAL>\r\n<BALAMT>".self::expDec($ledger)."\r\n<DTASOF>".str_replace('-','',$to)."\r\n</LEDGERBAL>\r\n";
+            $o.="</STMTRS>\r\n</STMTTRNRS>\r\n</BANKMSGSRSV1>\r\n</OFX>\r\n";
+            return ['zen-books-'.$stamp.'.'.$format,$o,'application/x-ofx',''];
+        }
+
+        // ---- QuickBooks Desktop IIF: bills + bank, balanced double-entry ----
+        $accounts=[$bankName=>'BANK','Accounts Payable'=>'AP','Uncategorized Expense'=>'EXP',
+            'Uncategorized Income'=>'INC','Payroll Expenses'=>'EXP','Bank Service Charges'=>'EXP',
+            'Sales Tax Payable'=>'OCLIAB','Interest Income'=>'INC','Discounts Taken'=>'INC'];
+        $billAccount=function(array $b) use ($lines): string {
+            foreach(($lines[(int)$b['bill_id']]??[]) as $l) if (trim((string)($l['category']??''))!=='') return self::expName($l['category']);
+            if (trim((string)($b['default_category']??''))!=='') return self::expName($b['default_category']);
+            return 'Uncategorized Expense';
+        };
+        foreach($bills as $b){ $a=$billAccount($b); if (!isset($accounts[$a])) $accounts[$a]='EXP'; }
+        $vendors=[];
+        foreach($bills as $b) $vendors[(int)$b['vendor_id']]=$b;
+        foreach($entries as $e) if (!empty($e['pay_vendor_id'])) $vendors[(int)$e['pay_vendor_id']]=$e;
+
+        $L=[];
+        $L[]="!ACCNT\tNAME\tACCNTTYPE\tDESC";
+        foreach($accounts as $name=>$type) $L[]="ACCNT\t".$name."\t".$type."\t".($name===$bankName?self::expClean($acct['bank_name']??''):'Zen Books export');
+        $L[]="!VEND\tNAME\tADDR1\tADDR2\tADDR3\tPHONE1\tEMAIL\tTERMS";
+        foreach($vendors as $v){
+            $addr3=trim(($v['v_city']??'').', '.($v['v_state']??'').' '.($v['v_postcode']??''),', ');
+            $terms=isset($v['default_terms_days'])?JnsChecksManager::termsLabel($v['default_terms_days']):'';
+            $L[]="VEND\t".self::expName($v['vendor_name'])."\t".self::expClean($v['v_address1']??'')."\t".self::expClean($v['v_address2']??'')."\t".self::expClean($addr3)."\t".self::expClean($v['v_phone']??'')."\t".self::expClean($v['v_email']??'')."\t".$terms;
+        }
+        $L[]="!TRNS\tTRNSID\tTRNSTYPE\tDATE\tACCNT\tNAME\tAMOUNT\tDOCNUM\tMEMO\tCLEAR\tDUEDATE\tPAYMETH\tADDR1\tADDR2\tADDR3";
+        $L[]="!SPL\tSPLID\tTRNSTYPE\tDATE\tACCNT\tNAME\tAMOUNT\tDOCNUM\tMEMO\tCLEAR";
+        $L[]="!ENDTRNS";
+        $tid=0;
+        $trns=function(string $type,string $date,string $accnt,string $name,int $amt,string $doc,string $memo,string $clear='N',string $due='',string $paymeth='',array $addr=['','','']) use (&$L,&$tid){
+            $tid++;
+            $L[]="TRNS\t".$tid."\t".$type."\t".self::expDateUS($date)."\t".$accnt."\t".self::expName($name)."\t".self::expDec($amt)."\t".self::expClean($doc,30)."\t".self::expClean($memo,255)."\t".$clear."\t".($due?self::expDateUS($due):'')."\t".self::expClean($paymeth,20)."\t".self::expClean($addr[0])."\t".self::expClean($addr[1])."\t".self::expClean($addr[2]);
+            return $tid;
+        };
+        $spl=function(int $id,string $type,string $date,string $accnt,string $name,int $amt,string $doc,string $memo,string $clear='N') use (&$L){
+            $L[]="SPL\t".$id."\t".$type."\t".self::expDateUS($date)."\t".$accnt."\t".self::expName($name)."\t".self::expDec($amt)."\t".self::expClean($doc,30)."\t".self::expClean($memo,255)."\t".$clear;
+        };
+        // Bills: AP credit, expense debit. Credit memos (negative) flip naturally.
+        foreach($bills as $b){
+            $amt=(int)$b['amount_cents'];
+            $memo=trim((string)($b['memo']??''))!==''?$b['memo']:($amt<0?'Vendor credit memo':'Vendor bill');
+            $addr=[$b['v_address1']??'',$b['v_address2']??'',trim(($b['v_city']??'').', '.($b['v_state']??'').' '.($b['v_postcode']??''),', ')];
+            $id=$trns('BILL',$b['bill_date'],'Accounts Payable',$b['vendor_name'],-$amt,(string)$b['invoice_number'],$memo,'N',(string)($b['due_date']??''),'',$addr);
+            $spl($id,'BILL',$b['bill_date'],$billAccount($b),$b['vendor_name'],$amt,(string)$b['invoice_number'],$memo);
+            $L[]="ENDTRNS";
+        }
+        // Bank movements from the register.
+        foreach($entries as $e){
+            $amt=(int)$e['amount_cents'];
+            $clear=($e['status']??'')==='cleared'?'Y':'N';
+            $doc=!empty($e['check_number'])?(string)(int)$e['check_number']:'';
+            $pid=(int)($e['payment_id']??0);
+            if ($pid && !empty($e['vendor_name'])) {
+                // Vendor payment: BILLPMT against Accounts Payable (bills above
+                // already booked the expense — no double-count).
+                $invs=!empty($allocs[$pid])?implode(', ',array_map(fn($a)=>$a['invoice_number'],$allocs[$pid])):'';
+                $discount=0; if (!empty($allocs[$pid])) foreach($allocs[$pid] as $a) $discount+=(int)$a['discount_cents'];
+                $paymeth=['check'=>'Check','ach'=>'ACH','card'=>'Card','cash'=>'Cash','other'=>'Other'][$e['pay_method']??'check']??'Check';
+                $memo=self::expDescription($e,$allocs);
+                $addr=[$e['v_address1']??'',$e['v_address2']??'',trim(($e['v_city']??'').', '.($e['v_state']??'').' '.($e['v_postcode']??''),', ')];
+                $id=$trns('BILLPMT',$e['entry_date'],$bankName,$e['vendor_name'],$amt,$doc,$memo,$clear,'',$paymeth,$addr);
+                $spl($id,'BILLPMT',$e['entry_date'],'Accounts Payable',$e['vendor_name'],-$amt+$discount,$invs,$memo,$clear);
+                if ($discount!==0) $spl($id,'BILLPMT',$e['entry_date'],'Discounts Taken',$e['vendor_name'],-$discount,$invs,'Discount taken',$clear);
+                $L[]="ENDTRNS";
+                continue;
+            }
+            $isPayroll=strpos((string)($e['source_ref']??''),'payroll-item-')===0;
+            if ($amt>=0) {
+                $split=$e['type']==='interest'?'Interest Income':'Uncategorized Income';
+                $id=$trns('DEPOSIT',$e['entry_date'],$bankName,(string)$e['payee_or_source'],$amt,$doc,self::expDescription($e,$allocs),$clear);
+                $spl($id,'DEPOSIT',$e['entry_date'],$split,(string)$e['payee_or_source'],-$amt,$doc,self::expDescription($e,$allocs),$clear);
+            } else {
+                $split=$isPayroll?'Payroll Expenses':($e['type']==='fee'?'Bank Service Charges':
+                    (in_array($e['type'],['tax_transfer','tax_payment'],true)?'Sales Tax Payable':'Uncategorized Expense'));
+                $id=$trns('CHECK',$e['entry_date'],$bankName,(string)$e['payee_or_source'],$amt,$doc,self::expDescription($e,$allocs),$clear);
+                $spl($id,'CHECK',$e['entry_date'],$split,(string)$e['payee_or_source'],-$amt,$doc,self::expDescription($e,$allocs),$clear);
+            }
+            $L[]="ENDTRNS";
+        }
+        return ['zen-books-quickbooks-'.$stamp.'.iif',implode("\r\n",$L)."\r\n",'application/octet-stream',''];
+    }
+
     /** CSV rows [header, rows...] for a report key. Amounts as decimal dollars. */
     public static function csvData(string $report, array $params): array
     {
