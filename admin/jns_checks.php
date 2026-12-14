@@ -123,12 +123,13 @@ if ($_SERVER['REQUEST_METHOD']==='POST') {
         header('Content-Type: application/pdf'); header('Content-Disposition: inline; filename="zen-books-payroll-preview.pdf"'); header('Content-Length: '.strlen($pdf));
         echo $pdf; exit;
     } elseif ($action==='add_vendor') {
-        if (trim((string)($_POST['name']??''))==='') $err='Vendor name required.';
-        else { JnsChecksManager::addVendor($_POST); $msg='Vendor added.'; }
-        $view='vendors';
+        $pt=JnsChecksManager::payeeType($_POST);
+        if (trim((string)($_POST['name']??''))==='') $err=JnsChecksManager::payeeTypeLabel($pt).' name required.';
+        else { JnsChecksManager::addVendor($_POST); $msg=JnsChecksManager::payeeTypeLabel($pt).' added.'; }
+        $view=(($_POST['return_view']??'')==='payroll')?'payroll':'vendors';
     } elseif ($action==='edit_vendor') {
-        if (trim((string)($_POST['name']??''))==='') $err='Vendor name required.';
-        else { JnsChecksManager::updateVendor((int)$_POST['vendor_id'],$_POST); $msg='Vendor saved.'; }
+        if (trim((string)($_POST['name']??''))==='') $err='Name required.';
+        else { JnsChecksManager::updateVendor((int)$_POST['vendor_id'],$_POST); $msg=JnsChecksManager::payeeTypeLabel($_POST).' saved.'; }
         $view='vendors';
     } elseif ($action==='add_bill') {
         [$billId,$err]=JnsChecksManager::addBill($_POST);
@@ -369,10 +370,10 @@ $tabOn=in_array($view,['statement'],true)?'reconcile':(in_array($view,['payroll_
 <tr><td>Less payroll cost, finalized runs (<?php echo $sp['payroll_runs_n']; ?> runs, gross + employer taxes)</td><td class="r">−<?php echo JnsChecksManager::money($sp['payroll_cost_cents']); ?></td></tr>
 <tr><td><strong>Net store profit</strong></td><td class="r"><span class="zb-big"><?php echo JnsChecksManager::money($sp['net_store_profit_cents']); ?></span></td></tr>
 </table>
-<p><small><strong>Labor is separate:</strong> installation labor profit goes to the installers (store keeps only its markup) and is
+<p><small><strong>Labor is separate:</strong> service labor profit goes to the people who did the work (the business keeps only its markup) and is
 <strong>never</strong> combined into store profit. Orders do not reliably split labor from materials
-(INST- model lines this period: <?php echo $sp['inst_model_lines_n']; ?> lines, <?php echo JnsChecksManager::money($sp['inst_model_revenue_cents']); ?>,
-which mixes install labor with disposal/tack-strip), so no labor amount is guessed out above — if install jobs were billed
+(service lines with a model starting INST this period: <?php echo $sp['inst_model_lines_n']; ?> lines, <?php echo JnsChecksManager::money($sp['inst_model_revenue_cents']); ?>,
+which mixes service labor with other charges), so no labor amount is guessed out above — if service jobs were billed
 through orders this period, treat net store profit as including that billing until your accountant splits it.</small></p>
 <p><small>Cost coverage: <?php echo $sp['lines_with_cost_n']; ?> of <?php echo $sp['lines_n']; ?> order lines have a product cost
 (orders store no cost, so today's cost is used). Lines without cost count as $0 cost, which flatters profit.
@@ -419,40 +420,41 @@ function zb_terms_select($cur=30){ $cur=(int)$cur; $opts=[0=>'COD',15=>'Net 15',
   $h.='<input name="terms_custom_days" size="4" value="'.(!isset($opts[$cur])?$cur:'').'" placeholder="days">';
   return $h; }
 ?>
-<div class="zb-card"><h2>Add vendor</h2>
+<div class="zb-card"><h2>Add vendor or contractor</h2><p><small><strong>Vendor</strong> = materials/supplies company. <strong>Contractor</strong> = person/crew doing work for your business — paid through Bills / Pay Bills and tracked for 1099, not W-2 payroll.</small></p>
 <form method="post"><?php echo $tokenField; ?><input type="hidden" name="zb_action" value="add_vendor">
-<p>Name* <input name="name" required size="35"> Remit/payee name <input name="remit_name" size="35"> Our account # with vendor <input name="account_number"></p>
+<p>Type <select name="payee_type"><option value="vendor">Vendor</option><option value="contractor">Contractor (services)</option></select> Name* <input name="name" required size="35"> Remit/payee name <input name="remit_name" size="35"> Our account # with vendor <input name="account_number"></p>
 <p>Address <input name="address1" size="40"> City <input name="city"> State <input name="state" size="4"> ZIP <input name="postcode" size="10"></p>
 <p>Phone <input name="phone"> Email <input name="email"> Terms <?php echo zb_terms_select(30); ?> Credit limit $ <input name="credit_limit" size="10" placeholder="0 = none set"> Category <input name="default_category">
 <label><input type="checkbox" name="is_1099" value="1"> 1099 vendor</label></p>
-<button type="submit">Add Vendor</button></form></div>
-<div class="zb-card"><table><tr><th>Vendor</th><th>Account #</th><th>Terms</th><th class="r">Credit limit</th><th class="r">Open balance</th><th class="r">Credit left</th><th></th></tr>
+<button type="submit">Add Vendor / Contractor</button></form></div>
+<div class="zb-card"><table><tr><th>Name</th><th>Type</th><th>Account #</th><th>Terms</th><th class="r">Credit limit</th><th class="r">Open balance</th><th class="r">Credit left</th><th></th></tr>
 <?php foreach(JnsChecksManager::vendors() as $v): $lim=(int)($v['credit_limit_cents']??0); $open=(int)$v['open_cents']; $warn=JnsChecksManager::creditWarning($v,$open); ?>
-<tr<?php echo $lim>0 && $open>$lim?' style="background:#ffe9e9"':''; ?>><td><?php echo zb_e($v['name']); ?><?php echo $warn?'<br><small><strong>'.zb_e($warn).'</strong></small>':''; ?></td><td><?php echo zb_e($v['account_number']); ?></td><td><?php echo JnsChecksManager::termsLabel($v['default_terms_days']); ?></td>
+<tr<?php echo $lim>0 && $open>$lim?' style="background:#ffe9e9"':''; ?>><td><?php echo zb_e($v['name']); ?><?php echo $warn?'<br><small><strong>'.zb_e($warn).'</strong></small>':''; ?></td><td><?php echo JnsChecksManager::payeeTypeLabel($v['payee_type']??'vendor'); ?><?php echo !empty($v['is_1099'])?' (1099)':''; ?></td><td><?php echo zb_e($v['account_number']); ?></td><td><?php echo JnsChecksManager::termsLabel($v['default_terms_days']); ?></td>
 <td class="r"><?php echo $lim>0?JnsChecksManager::money($lim):'—'; ?></td><td class="r"><?php echo JnsChecksManager::money($open); ?></td>
 <td class="r"><?php echo $lim>0?JnsChecksManager::money($lim-$open):'—'; ?></td>
 <td><details><summary>Edit</summary>
 <form method="post"><?php echo $tokenField; ?><input type="hidden" name="zb_action" value="edit_vendor"><input type="hidden" name="vendor_id" value="<?php echo (int)$v['vendor_id']; ?>">
-<p>Name* <input name="name" required size="30" value="<?php echo zb_e($v['name']); ?>"> Remit name <input name="remit_name" size="30" value="<?php echo zb_e($v['remit_name']); ?>"> Account # <input name="account_number" value="<?php echo zb_e($v['account_number']); ?>"></p>
+<p>Type <select name="payee_type"><option value="vendor" <?php echo JnsChecksManager::payeeType($v['payee_type']??'vendor')==='vendor'?'selected':''; ?>>Vendor</option><option value="contractor" <?php echo JnsChecksManager::payeeType($v['payee_type']??'vendor')==='contractor'?'selected':''; ?>>Contractor (services)</option></select> Name* <input name="name" required size="30" value="<?php echo zb_e($v['name']); ?>"> Remit name <input name="remit_name" size="30" value="<?php echo zb_e($v['remit_name']); ?>"> Account # <input name="account_number" value="<?php echo zb_e($v['account_number']); ?>"></p>
 <p>Address <input name="address1" size="35" value="<?php echo zb_e($v['address1']); ?>"> City <input name="city" value="<?php echo zb_e($v['city']); ?>"> State <input name="state" size="4" value="<?php echo zb_e($v['state']); ?>"> ZIP <input name="postcode" size="10" value="<?php echo zb_e($v['postcode']); ?>"></p>
 <p>Phone <input name="phone" value="<?php echo zb_e($v['phone']); ?>"> Email <input name="email" value="<?php echo zb_e($v['email']); ?>">
 Terms <?php echo zb_terms_select($v['default_terms_days']); ?> Credit limit $ <input name="credit_limit" size="10" value="<?php echo $lim>0?number_format($lim/100,2,'.',''):''; ?>" placeholder="0 = none set">
 Category <input name="default_category" value="<?php echo zb_e($v['default_category']); ?>">
 <label><input type="checkbox" name="is_1099" value="1" <?php echo !empty($v['is_1099'])?'checked':''; ?>> 1099</label></p>
-<button type="submit">Save Vendor</button></form></details></td></tr><?php endforeach; ?>
+<button type="submit">Save</button></form></details></td></tr><?php endforeach; ?>
 </table></div>
 
 <?php elseif ($view==='bills'): ?>
 <div class="zb-card"><h2>Enter a bill</h2>
 <form method="post" enctype="multipart/form-data"><?php echo $tokenField; ?><input type="hidden" name="zb_action" value="add_bill">
-<p>Vendor <select name="vendor_id" required><option value="">— pick —</option>
-<?php foreach(JnsChecksManager::vendors() as $v): ?><option value="<?php echo (int)$v['vendor_id']; ?>"><?php echo zb_e($v['name']); ?></option><?php endforeach; ?></select>
+<p>Payee <select name="vendor_id" required><option value="">— pick —</option>
+<optgroup label="Vendors"><?php foreach(JnsChecksManager::vendors('vendor') as $v): ?><option value="<?php echo (int)$v['vendor_id']; ?>" <?php echo (int)($_GET['vendor_id']??0)===(int)$v['vendor_id']?'selected':''; ?>><?php echo zb_e($v['name']); ?></option><?php endforeach; ?></optgroup>
+<optgroup label="Contractors (services)"><?php foreach(JnsChecksManager::vendors('contractor') as $v): ?><option value="<?php echo (int)$v['vendor_id']; ?>" <?php echo (int)($_GET['vendor_id']??0)===(int)$v['vendor_id']?'selected':''; ?>><?php echo zb_e($v['name']); ?></option><?php endforeach; ?></optgroup></select>
 Invoice #* <input name="invoice_number" required> Amount $ <input name="amount" required placeholder="0.00"> <small>(negative = credit memo)</small></p>
 <p>Bill date <input type="date" name="bill_date" value="<?php echo JnsChecksManager::today(); ?>"> Due date <input type="date" name="due_date"> <small>(blank = vendor terms)</small>
 Memo <input name="memo" size="30"> Category <input name="category" placeholder="Materials / Freight / Rent"></p>
 <p>Attach bill PDF/photo/email <input type="file" name="bill_file" accept=".pdf,.jpg,.jpeg,.png,.eml,.msg"></p>
 <button type="submit">Enter Bill</button></form></div>
-<div class="zb-card"><table><tr><th>Vendor</th><th>Invoice</th><th>Due</th><th>Days left</th><th>Status</th><th class="r">Amount</th><th class="r">Balance</th><th>File</th></tr>
+<div class="zb-card"><table><tr><th>Payee</th><th>Invoice</th><th>Due</th><th>Days left</th><th>Status</th><th class="r">Amount</th><th class="r">Balance</th><th>File</th></tr>
 <?php foreach(JnsChecksManager::bills() as $b): ?><tr><td><?php echo zb_e($b['vendor_name']); ?></td><td><?php echo zb_e($b['invoice_number']); ?></td><td><?php echo zb_e($b['due_date']); ?></td><td><?php echo in_array($b['status'],['open','partial'],true)?'<strong>'.zb_e(JnsChecksManager::dueLabel($b['due_date'])).'</strong>':''; ?></td><td><?php echo zb_e($b['status']); ?></td>
 <td class="r"><?php echo JnsChecksManager::money((int)$b['amount_cents']); ?></td><td class="r"><?php echo JnsChecksManager::money((int)$b['balance_cents']); ?></td>
 <td><?php foreach(JnsChecksManager::billFiles((int)$b['bill_id']) as $f): ?><a target="_blank" href="<?php echo zb_url('bill_file','file_id='.(int)$f['file_id']); ?>"><?php echo zb_e($f['original_filename']); ?></a> <?php endforeach; ?></td></tr><?php endforeach; ?>
@@ -770,10 +772,10 @@ foreach(JnsChecksRecon::apAging() as $r): foreach($tot as $k=>$v) $tot[$k]+=$r[$
 <?php endforeach; ?>
 <tr><th>Total</th><?php foreach($tot as $v): ?><th class="r"><?php echo JnsChecksManager::money($v); ?></th><?php endforeach; ?></tr></table></div>
 
-<div class="zb-card"><h3>Vendor payment history</h3>
-<table><tr><th>Vendor</th><th>Year</th><th>Payments</th><th class="r">Total paid</th><th></th></tr>
+<div class="zb-card"><h3>Vendor &amp; contractor payment history</h3>
+<table><tr><th>Payee</th><th>Type</th><th>Year</th><th>Payments</th><th class="r">Total paid</th><th></th></tr>
 <?php foreach(JnsChecksRecon::vendorHistory() as $r): ?>
-<tr><td><?php echo zb_e($r['name']); ?><?php echo $r['is_1099']?' (1099)':''; ?></td><td><?php echo (int)$r['yr']; ?></td><td><?php echo (int)$r['n']; ?></td>
+<tr><td><?php echo zb_e($r['name']); ?><?php echo $r['is_1099']?' (1099)':''; ?></td><td><?php echo JnsChecksManager::payeeTypeLabel($r['payee_type']??'vendor'); ?></td><td><?php echo (int)$r['yr']; ?></td><td><?php echo (int)$r['n']; ?></td>
 <td class="r"><?php echo JnsChecksManager::money((int)$r['total_cents']); ?></td>
 <td><a href="<?php echo zb_url('reports','year='.(int)$r['yr'].'&account_id='.$accountId.'&vendor_id='.(int)$r['vendor_id']); ?>">Drill down</a></td></tr><?php endforeach; ?>
 </table>
@@ -785,10 +787,10 @@ foreach(JnsChecksRecon::apAging() as $r): foreach($tot as $k=>$v) $tot[$k]+=$r[$
 <?php endif; ?></div>
 
 <div class="zb-card"><h3>1099 totals — <?php echo $year; ?></h3>
-<p><small>Vendors flagged 1099. The $600 threshold is the usual IRS reporting line for services — Your accountant makes the final call on who gets a 1099.</small></p>
-<table><tr><th>Vendor</th><th>Tax ID last 4</th><th>Payments</th><th class="r">Total paid</th><th>$600+</th></tr>
+<p><small>Contractors (services), plus vendors flagged 1099. The $600 threshold is the usual IRS reporting line for services — Your accountant makes the final call on who gets a 1099.</small></p>
+<table><tr><th>Payee</th><th>Type</th><th>Tax ID last 4</th><th>Payments</th><th class="r">Total paid</th><th>$600+</th></tr>
 <?php foreach(JnsChecksRecon::totals1099($year) as $r): ?>
-<tr><td><?php echo zb_e($r['name']); ?></td><td><?php echo zb_e($r['tax_id_last4']); ?></td><td><?php echo (int)$r['n']; ?></td>
+<tr><td><?php echo zb_e($r['name']); ?></td><td><?php echo JnsChecksManager::payeeTypeLabel($r['payee_type']??'vendor'); ?></td><td><?php echo zb_e($r['tax_id_last4']); ?></td><td><?php echo (int)$r['n']; ?></td>
 <td class="r"><?php echo JnsChecksManager::money((int)$r['total_cents']); ?></td><td><?php echo (int)$r['total_cents']>=60000?'YES':'no'; ?></td></tr><?php endforeach; ?>
 </table></div>
 
@@ -824,6 +826,27 @@ Only SSN last-4 is stored here — full SSNs stay with your accountant.</small><
 <td><?php echo $e['ssn_last4']?'…'.zb_e($e['ssn_last4']):''; ?></td><td><?php echo $e['active']?'yes':'no'; ?></td>
 <td><a href="<?php echo zb_url('payroll','employee_id='.(int)$e['employee_id']); ?>">Edit / recurring</a></td></tr><?php endforeach; ?>
 </table></div>
+
+<?php foreach([['vendor','Vendors','Materials / supplies companies. Paid through Bills / Pay Bills — not payroll checks.'],['contractor','Contractors (services)','People / crews paid when the job is done. Paid through Bills / Pay Bills and tracked for 1099 — no W-2 withholding, not on a pay run.']] as [$ptype,$ptitle,$pdesc]): $plist=JnsChecksManager::vendors($ptype); $popen=0; $ppaid=0; foreach($plist as $pv){ $popen+=(int)$pv['open_cents']; $ppaid+=(int)($pv['paid_ytd_cents']??0); } ?>
+<div class="zb-card"><h3><?php echo $ptitle; ?></h3>
+<p><small><?php echo $pdesc; ?> <?php echo count($plist); ?> on file · open <?php echo JnsChecksManager::money($popen); ?> · paid <?php echo date('Y'); ?> <?php echo JnsChecksManager::money($ppaid); ?>.</small></p>
+<form method="get" style="display:inline"><input type="hidden" name="cmd" value="jns_checks"><input type="hidden" name="view" value="bills">
+<label><?php echo $ptype==='contractor'?'Contractor':'Vendor'; ?> <select name="vendor_id" required><option value="">— pick —</option>
+<?php foreach($plist as $pv): ?><option value="<?php echo (int)$pv['vendor_id']; ?>"><?php echo zb_e($pv['name']); ?><?php echo (int)$pv['open_cents']!==0?' — open '.JnsChecksManager::money((int)$pv['open_cents']):''; ?></option><?php endforeach; ?></select></label>
+<button>Enter bill / job pay</button></form>
+<form method="post" style="display:inline"><?php echo $tokenField; ?><input type="hidden" name="zb_action" value="add_vendor">
+<input type="hidden" name="payee_type" value="<?php echo $ptype; ?>"><input type="hidden" name="return_view" value="payroll">
+<?php if ($ptype==='contractor'): ?><input type="hidden" name="is_1099" value="1"><input type="hidden" name="terms_select" value="0"><input type="hidden" name="default_category" value="Contract labor"><?php endif; ?>
+<input name="name" required size="24" placeholder="New <?php echo $ptype==='contractor'?'contractor':'vendor'; ?> name">
+<button>Add <?php echo $ptype==='contractor'?'contractor':'vendor'; ?></button></form>
+<?php $pshow=array_values(array_filter($plist,function($pv){ return (int)$pv['open_cents']!==0 || (int)($pv['paid_ytd_cents']??0)!==0; })); ?>
+<?php if ($pshow): ?><table><tr><th>Name</th><th class="r">Open</th><th class="r">Paid <?php echo date('Y'); ?></th><th></th></tr>
+<?php foreach($pshow as $pv): ?><tr><td><?php echo zb_e($pv['name']); ?><?php echo !empty($pv['is_1099'])?' (1099)':''; ?></td>
+<td class="r"><?php echo JnsChecksManager::money((int)$pv['open_cents']); ?></td><td class="r"><?php echo JnsChecksManager::money((int)($pv['paid_ytd_cents']??0)); ?></td>
+<td><a href="<?php echo zb_url('bills','vendor_id='.(int)$pv['vendor_id']); ?>">Enter bill</a> · <a href="<?php echo zb_url('pay'); ?>">Pay Bills</a> · <a href="<?php echo zb_url('vendors'); ?>">Edit / reclassify</a></td></tr><?php endforeach; ?></table>
+<?php elseif (!$plist): ?><p><small>None yet — add the first one above. Existing vendors can be reclassified as contractors on the Vendors tab (Edit → Type).</small></p><?php endif; ?>
+</div>
+<?php endforeach; ?>
 
 <div class="zb-card"><h3><?php echo $editEmp?'Edit employee':'Add employee'; ?></h3>
 <form method="post"><?php echo $tokenField; ?><input type="hidden" name="zb_action" value="employee_save">
@@ -922,9 +945,9 @@ Frequency <select name="frequency"><?php foreach(['weekly','biweekly','semimonth
 <td class="r"><strong><?php echo JnsChecksManager::money((int)$i['net_cents']); ?></strong><br><small>YTD net <?php echo JnsChecksManager::money((int)$i['ytd_net_cents']); ?></small></td>
 <td><?php echo $i['check_number']?'#'.(int)$i['check_number']:''; ?></td>
 <td>
-<?php if ($run['status']==='draft'): ?><form method="post" style="display:inline" onsubmit="return confirm('Remove from run?');"><?php echo $tokenField; ?>
+<?php if ($run['status']==='draft'): ?><form method="post" style="display:inline"><?php echo $tokenField; ?>
 <input type="hidden" name="zb_action" value="run_remove_item"><input type="hidden" name="run_id" value="<?php echo $runId; ?>"><input type="hidden" name="item_id" value="<?php echo (int)$i['item_id']; ?>">
-<button>Remove</button></form><?php endif; ?>
+<button type="submit">Remove</button></form><?php endif; ?>
 <?php if ($i['status']==='finalized'): ?><a target="_blank" href="<?php echo zb_url('payroll_pdf','run_id='.$runId.'&item_id='.(int)$i['item_id']); ?>" title="Same check number — printer jam or lost PDF, stock still good">Reprint PDF (same #)</a> <form method="post" style="display:inline" onsubmit="return confirm('Void this payroll check? Number stays burned.');"><?php echo $tokenField; ?>
 <input type="hidden" name="zb_action" value="payroll_void"><input type="hidden" name="run_id" value="<?php echo $runId; ?>"><input type="hidden" name="item_id" value="<?php echo (int)$i['item_id']; ?>">
 <input name="reason" placeholder="void reason" required size="11"><button>Void</button></form><?php endif; ?>

@@ -543,7 +543,7 @@ class JnsChecksRecon
     }
     public static function vendorHistory(): array
     {
-        return self::rows("SELECT v.vendor_id, v.name, v.is_1099, YEAR(p.payment_date) AS yr, COUNT(*) AS n, COALESCE(SUM(p.amount_cents),0) AS total_cents FROM jns_checks_payments p JOIN jns_checks_vendors v ON v.vendor_id=p.vendor_id WHERE p.status<>'void' GROUP BY v.vendor_id, YEAR(p.payment_date) ORDER BY yr DESC, v.name");
+        return self::rows("SELECT v.vendor_id, v.name, v.is_1099, v.payee_type, YEAR(p.payment_date) AS yr, COUNT(*) AS n, COALESCE(SUM(p.amount_cents),0) AS total_cents FROM jns_checks_payments p JOIN jns_checks_vendors v ON v.vendor_id=p.vendor_id WHERE p.status<>'void' GROUP BY v.vendor_id, YEAR(p.payment_date) ORDER BY yr DESC, v.name");
     }
     public static function vendorPayments(int $vendorId, int $year): array
     {
@@ -551,7 +551,7 @@ class JnsChecksRecon
     }
     public static function totals1099(int $year): array
     {
-        return self::rows("SELECT v.vendor_id, v.name, v.tax_id_last4, COUNT(p.payment_id) AS n, COALESCE(SUM(p.amount_cents),0) AS total_cents FROM jns_checks_vendors v LEFT JOIN jns_checks_payments p ON p.vendor_id=v.vendor_id AND p.status<>'void' AND YEAR(p.payment_date)=$year WHERE v.is_1099=1 GROUP BY v.vendor_id ORDER BY v.name");
+        return self::rows("SELECT v.vendor_id, v.name, v.payee_type, v.tax_id_last4, COUNT(p.payment_id) AS n, COALESCE(SUM(p.amount_cents),0) AS total_cents FROM jns_checks_vendors v LEFT JOIN jns_checks_payments p ON p.vendor_id=v.vendor_id AND p.status<>'void' AND YEAR(p.payment_date)=$year WHERE (v.is_1099=1 OR v.payee_type='contractor') GROUP BY v.vendor_id ORDER BY v.name");
     }
     public static function outstandingChecks(int $accountId): array
     {
@@ -790,11 +790,11 @@ class JnsChecksRecon
                 return ['zen-books-ap-aging.csv',$rows];
             case 'vendor_payments':
                 $rows=[['Vendor','Year','Payments','Total paid']];
-                foreach(self::vendorHistory() as $r) if ((int)$r['yr']===$year) $rows[]=[$r['name'],$r['yr'],$r['n'],$d($r['total_cents'])];
+                foreach(self::vendorHistory() as $r) if ((int)$r['yr']===$year) $rows[]=[$r['name'],JnsChecksManager::payeeTypeLabel($r['payee_type']??'vendor'),$r['yr'],$r['n'],$d($r['total_cents'])];
                 return ['zen-books-vendor-payments-'.$year.'.csv',$rows];
             case '1099':
                 $rows=[['Vendor','Tax ID last 4','Year','Payments','Total paid','Meets $600 threshold']];
-                foreach(self::totals1099($year) as $r) $rows[]=[$r['name'],$r['tax_id_last4'],$year,$r['n'],$d($r['total_cents']),(int)$r['total_cents']>=60000?'YES':'no'];
+                foreach(self::totals1099($year) as $r) $rows[]=[$r['name'],JnsChecksManager::payeeTypeLabel($r['payee_type']??'vendor'),$r['tax_id_last4'],$year,$r['n'],$d($r['total_cents']),(int)$r['total_cents']>=60000?'YES':'no'];
                 return ['zen-books-1099-'.$year.'.csv',$rows];
             case 'audit':
                 $rows=[['When','Who','Action','Item type','Item id','Detail']];
@@ -822,8 +822,8 @@ class JnsChecksRecon
     }
     /**
      * Store profit, transparent components. Labor profit is SEPARATE;
-     * installation labor cannot be reliably split from materials in orders
-     * (INST- models include disposal/tack-strip), so it is shown as a memo line
+     * service labor cannot be reliably split from products/materials in orders
+     * (service lines, model starting INST, may include other charges), so it is shown as a memo line
      * and NOT guessed out of store profit.
      * Revenue = SUM(order_total - order_tax), excl. cancelled/refunded/quote orders.
      * Product cost = qty x CURRENT products.products_cost (orders store no cost).

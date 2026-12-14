@@ -1,8 +1,10 @@
 # Zen Books (zenX)
 Vendor bills, check printing, bank register, reconciliation, reports and
 W-2 payroll for Zen Cart 2.2.x admin. Phases 1-3 in the v1.0.0 folder:
-- Phase 1: vendors, bills (PDF/photo/email (.eml/.msg) attachments outside web root), pay-bills
-  runs (one check per vendor, amount in words, invoice stubs),
+- Phase 1: vendors + contractors doing work (payee Type; contractors 1099-tracked via bills, shown as fields on Payroll), bills (PDF/photo/email (.eml/.msg) attachments outside web root), pay-bills
+  runs (one check per vendor, amount in words, invoice stubs; tick
+  "Pay in full" per bill or type a partial amount; watermarked preview
+  PDF uses no check number and records nothing),
   print-confirm/void/reissue (check numbers never reused), bank register with
   running balance, suggested deposits from store sales (confirm before posting).
 - Phase 2: reconciliation (begin/tick/live difference/finalize only at $0.00,
@@ -21,8 +23,15 @@ W-2 payroll for Zen Cart 2.2.x admin. Phases 1-3 in the v1.0.0 folder:
   standard top, wallet; selectable in Settings and at print time, per-style
   alignment offsets + alignment test PDF per style.
 - Dashboard: bank available balance and store profit (month/last month/YTD)
-  side by side, components shown; installation labor profit is kept separate
-  and never combined into store profit.
+  side by side, components shown; service labor profit is kept separate
+  and never combined into store profit. Also a due-date tracker (open bills
+  soonest first, overdue / due-within-7-days flagged) and a sales-tax
+  reserve card (tax collected this week / last week / this month, less tax
+  transfers/payments recorded, so the amount to set aside is shown).
+- Exports for your accountant: generic CSV, QuickBooks Desktop IIF,
+  QuickBooks Online CSV, Xero CSV, Sage CSV and OFX/QFX (see INSTRUCTIONS).
+  Zen Books is standalone: it does not include, and does not require, any
+  recurring-bills plugin.
 Allow-listed admin profiles, append-only audit log. Money is integer cents.
 Checks assume pre-printed MICR stock; no bank account/routing numbers stored.
 Uninstall keeps all financial data.

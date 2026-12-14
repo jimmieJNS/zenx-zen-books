@@ -1,7 +1,11 @@
 # Zen Books — instructions
 Tools > Zen Books. Dashboard: bank available balance + store profit
-(month/last month/YTD) side by side; labor profit stays separate.
-1. Vendors: add each vendor once (remit name/address, your account # with them, terms, 1099 flag).
+(month/last month/YTD) side by side; labor profit stays separate. The
+Dashboard also shows the due-date tracker (open bills soonest first;
+red = overdue, yellow = due within 7 days) and the Tax reserve card
+(see below). Zen Books is standalone — no recurring-bills plugin is
+included or required.
+1. Vendors: add each payee once and set Type — Vendor (materials/supplies) or Contractor (services for your business) (paid via Bills/Pay Bills, 1099-tracked, never W-2 payroll). Remit name/address, your account # with them, terms, 1099 flag. The Payroll tab also has Vendors and Contractors fields to pick/quick-add and see open + paid-this-year.
 2. Bills: enter invoice #, amount, dates; attach the bill PDF/photo/email (.eml/.msg) if you have it.
    Same vendor + invoice # twice is blocked. Credit memo = negative amount.
 3. Pay Bills: tick "Pay in full" next to each bill to pay (or type the amount
