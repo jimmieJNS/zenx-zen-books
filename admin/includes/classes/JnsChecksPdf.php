@@ -18,7 +18,7 @@ class JnsChecksPdf
     }
     public static function validStyle($s): string
     {
-        return isset(self::styles()[$s]) ? $s : 'voucher_top';
+        return ($s!==null && isset(self::styles()[$s])) ? $s : 'voucher_top';
     }
     public static function defaultStyle(): string
     {
@@ -35,7 +35,12 @@ class JnsChecksPdf
     }
     private static function newPdf()
     {
-        require_once DIR_WS_CLASSES . 'fpdf/fpdf.php';
+        $bundled = dirname(__DIR__,2) . '/includes/classes/fpdf/fpdf.php';
+        if (!class_exists('FPDF', false)) {
+            if (is_file($bundled)) require_once $bundled;
+            elseif (defined('DIR_WS_CLASSES') && is_file(DIR_WS_CLASSES . 'fpdf/fpdf.php')) require_once DIR_WS_CLASSES . 'fpdf/fpdf.php';
+            else throw new RuntimeException('Bundled FPDF library is missing from the Zen Books package.');
+        }
         $pdf=new FPDF('P','in','Letter');
         $pdf->SetAutoPageBreak(false);
         return $pdf;

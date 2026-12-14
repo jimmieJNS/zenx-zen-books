@@ -15,7 +15,7 @@ W-2 payroll for Zen Cart 2.2.x admin. Phases 1-3 in the v1.0.0 folder:
   reconciliation history, CSV exports for your accountant.
 - Phase 3: proper W-2 payroll in employees' own names (SSN last-4 only),
   hourly/salary, overtime, recurring + per-run earnings/deductions (pre/post
-  tax), Time Clock hours import with open-punch flags, configurable
+  tax), optional Time Clock hours import (when compatible tables exist) with open-punch flags, configurable
   percentage-method federal withholding ESTIMATE (verify with your accountant /
   IRS Pub 15-T), SS/Medicare/FUTA/SUTA liability summary, payroll checks with
   pay stubs in the same register/numbering, YTD, W-2 data CSV.
@@ -34,7 +34,83 @@ W-2 payroll for Zen Cart 2.2.x admin. Phases 1-3 in the v1.0.0 folder:
   recurring-bills plugin.
 Allow-listed admin profiles, append-only audit log. Money is integer cents.
 Checks assume pre-printed MICR stock; no bank account/routing numbers stored.
-Uninstall keeps all financial data.
+
+## Installation
+
+1. Back up your store files and database.
+2. Unzip the download. It contains one folder: `JnsChecks/v1.0.0/`.
+3. Copy that folder so the store contains:
+   `zc_plugins/JnsChecks/v1.0.0/manifest.php`
+   (Do not copy the GitHub repository root as the plugin folder, and do not
+   rename `JnsChecks`.)
+4. In Zen Cart admin go to **Modules > Plugin Manager**, find **Zen Books**,
+   and click **Install**.
+5. Go to **Tools > Zen Books**, open **Settings**, and set the bank account,
+   opening balance/date, next check number, time zone, allowed profiles, and
+   payroll tax settings before entering real money.
+
+Requirements: Zen Cart 2.2.0-2.2.2, PHP 8.2+. FPDF 1.81 by Olivier Plathey
+is bundled in `admin/includes/classes/fpdf/` with its license; no separate
+PDF library is required. Time Clock hours import is optional and only appears
+when compatible `jns_time_clock_*` tables exist. Store-profit product cost is
+optional and only used when a `products.products_cost` column exists; on a
+stock store cost coverage is shown as unknown/$0 rather than failing.
+Database table prefixes (`DB_PREFIX`) are supported.
+
+Private bill/statement/signature files are stored in `private/jns_checks`
+beside the store folder, with deny/index files. If your store is in a
+subfolder and that location would be inside the document root, uploads are
+refused with an explanation instead of storing financial files web-accessibly;
+ask your host for a non-web-accessible private directory/layout.
+
+Seeded federal payroll figures are **2025 estimates**. Verify/update all tax
+rates, wage bases, standard deductions, and brackets for the current tax year
+with your accountant / IRS Pub 15-T before paying anyone.
+
+## Upgrade
+
+Back up first, replace `zc_plugins/JnsChecks/v1.0.0/` with the new package
+contents (or use Plugin Manager upgrade when a newer version folder is
+provided), then run Plugin Manager upgrade/install as prompted. Schema changes
+run only during install/upgrade, not on every page load. Financial data is
+preserved.
+
+## Uninstall
+
+In **Modules > Plugin Manager**, uninstall **Zen Books**. That removes the
+Tools menu entry, admin-profile page registration, and Zen Books configuration
+keys/group. By design it **keeps financial records** so an accidental uninstall
+does not destroy books: the 18 `jns_checks_*` tables (with your DB prefix, if
+any) and the `private/jns_checks` files remain, and reinstalling reconnects to
+them.
+
+### Complete removal / purge (only if you truly want the books gone)
+
+Back up first. After Plugin Manager uninstall, delete the plugin folder
+`zc_plugins/JnsChecks/`, delete the private folder `private/jns_checks`
+beside the store folder, and run SQL like the following, replacing `PREFIX_`
+with your Zen Cart `DB_PREFIX` (often blank):
+
+```sql
+DROP TABLE IF EXISTS
+ PREFIX_jns_checks_pay_run_lines, PREFIX_jns_checks_pay_run_items,
+ PREFIX_jns_checks_pay_runs, PREFIX_jns_checks_employee_recurring,
+ PREFIX_jns_checks_employees, PREFIX_jns_checks_settings,
+ PREFIX_jns_checks_audit, PREFIX_jns_checks_statement_lines,
+ PREFIX_jns_checks_statement_files, PREFIX_jns_checks_reconciliations,
+ PREFIX_jns_checks_register_entries, PREFIX_jns_checks_payment_allocations,
+ PREFIX_jns_checks_payments, PREFIX_jns_checks_bill_files,
+ PREFIX_jns_checks_bill_lines, PREFIX_jns_checks_bills,
+ PREFIX_jns_checks_vendors, PREFIX_jns_checks_bank_accounts;
+DELETE FROM PREFIX_configuration WHERE configuration_key LIKE 'JNS_CHECKS_%';
+DELETE FROM PREFIX_configuration_group
+ WHERE configuration_group_title='Zen Books'
+   AND configuration_group_description='Zen Books checks and bank settings';
+DELETE FROM PREFIX_admin_pages_to_profiles WHERE page_key='toolsJnsChecks';
+```
+
+This permanently deletes Zen Books financial data. It does not delete Zen Cart
+orders/products/customers.
 
 ## License
 

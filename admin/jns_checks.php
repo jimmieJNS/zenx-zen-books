@@ -6,7 +6,7 @@ require_once dirname(__DIR__) . '/admin/includes/classes/JnsChecksManager.php';
 require_once dirname(__DIR__) . '/admin/includes/classes/JnsChecksPdf.php';
 require_once dirname(__DIR__) . '/admin/includes/classes/JnsChecksRecon.php';
 require_once dirname(__DIR__) . '/admin/includes/classes/JnsChecksPayroll.php';
-JnsChecksManager::ensureSchema();
+// Schema is created by Plugin Manager install/upgrade only.
 
 function zb_e($s){ return htmlspecialchars((string)$s, ENT_QUOTES, 'UTF-8'); }
 function zb_token(){ global $messageStack;
@@ -65,7 +65,7 @@ if (in_array($view,['check_pdf','align_pdf','bill_file','statement_file','csv','
         JnsChecksManager::audit('csv_export','report',0,['report'=>$report,'year'=>$params['year']]);
         header('Content-Type: text/csv'); header('Content-Disposition: attachment; filename="'.$fname.'"');
         $out=fopen('php://output','w');
-        foreach($rows as $r) fputcsv($out,$r);
+        foreach($rows as $r) fputcsv($out,$r,',','"','\\');
         fclose($out); exit;
     }
     if ($view==='payroll_pdf') {
@@ -158,13 +158,15 @@ if ($_SERVER['REQUEST_METHOD']==='POST') {
         if (!$err) { $messageStack->add_session('Reissued with a new check number.','success'); zen_redirect(zb_url('printed','ids='.$newId)); }
         $view='register';
     } elseif ($action==='register_add') {
-        $type=(string)$_POST['type']; $amt=JnsChecksManager::cents($_POST['amount']);
+        if (!JnsChecksManager::canMoney()) { $err='Not allowed for your admin profile.'; $view='register'; }
+        else { $type=(string)$_POST['type']; $amt=JnsChecksManager::cents($_POST['amount']);
         if (in_array($type,['fee','withdrawal','tax_transfer','tax_payment'],true)) $amt=-abs($amt); else $amt=abs($amt);
         JnsChecksManager::addRegisterEntry((int)$_POST['account_id'],(string)($_POST['entry_date']?:JnsChecksManager::today()),$type,(string)($_POST['payee']??''),(string)($_POST['memo']??''),$amt);
-        $msg='Register entry added.'; $view='register';
+        $msg='Register entry added.'; $view='register'; }
     } elseif ($action==='confirm_deposit') {
-        JnsChecksManager::addRegisterEntry((int)$_POST['account_id'],(string)$_POST['entry_date'],'deposit','Store/POS sales','Suggested deposit confirmed',JnsChecksManager::cents($_POST['amount']),(string)$_POST['ref']);
-        $msg='Deposit posted to register.'; $view='register';
+        if (!JnsChecksManager::canMoney()) $err='Not allowed for your admin profile.';
+        else JnsChecksManager::addRegisterEntry((int)$_POST['account_id'],(string)$_POST['entry_date'],'deposit','Store/POS sales','Suggested deposit confirmed',JnsChecksManager::cents($_POST['amount']),(string)$_POST['ref']);
+        if (!$err) $msg='Deposit posted to register.'; $view='register';
     } elseif ($action==='recon_begin') {
         [$rid,$err]=JnsChecksRecon::beginRecon((int)$_POST['account_id'],(string)($_POST['statement_date']??''),JnsChecksManager::cents($_POST['ending_balance']??'0'),(string)($_POST['notes']??''));
         if (!$err) $msg='Reconciliation started/resumed. Tick what cleared — difference must hit $0.00.';
@@ -208,6 +210,7 @@ if ($_SERVER['REQUEST_METHOD']==='POST') {
         if (!$err) $msg=$n.' old statement(s) purged per retention setting.';
         $view='reconcile';
     } elseif ($action==='statement_rematch') {
+        if (!JnsChecksManager::canMoney()) { $messageStack->add_session('Not allowed for your admin profile.','error'); zen_redirect(zb_url('statement','file_id='.(int)$_POST['file_id'].'&account_id='.(int)($_POST['account_id']??0))); }
         $n=JnsChecksRecon::suggestMatches((int)$_POST['file_id']);
         $msg=$n.' match suggestion(s). Nothing clears until you confirm.';
         if ($msg) $messageStack->add_session($msg,'success');
@@ -278,11 +281,17 @@ if ($_SERVER['REQUEST_METHOD']==='POST') {
     } elseif ($action==='save_settings') {
         if (!JnsChecksManager::canMoney()) $err='Not allowed for your admin profile.';
         else {
-            JnsChecksManager::setSetting('JNS_CHECKS_ALLOWED_PROFILES',preg_replace('/[^0-9,]/','',(string)$_POST['allowed_profiles']));
+            $allowedProfiles=array_values(array_unique(array_filter(array_map('intval',explode(',',preg_replace('/[^0-9,]/','',(string)$_POST['allowed_profiles']))))));
+            if (!in_array(1,$allowedProfiles,true)) array_unshift($allowedProfiles,1);
+            JnsChecksManager::setSetting('JNS_CHECKS_ALLOWED_PROFILES',implode(',',$allowedProfiles));
+            $tz=(string)($_POST['timezone']??''); if (in_array($tz,timezone_identifiers_list(),true)) JnsChecksManager::setZbSetting('timezone',$tz);
+            JnsChecksManager::setZbSetting('service_model_prefix',substr(trim((string)($_POST['service_model_prefix']??'')),0,32));
+            JnsChecksManager::setZbSetting('excluded_order_status_ids',preg_replace('/[^0-9,]/','',(string)($_POST['excluded_order_status_ids']??'')));
             JnsChecksManager::setSetting('JNS_CHECKS_SIGNATURE_ENABLED',!empty($_POST['signature_enabled'])?'1':'0');
             if (!empty($_FILES['signature_file']['name'])) {
                 $ext=strtolower(pathinfo($_FILES['signature_file']['name'],PATHINFO_EXTENSION));
-                if (in_array($ext,['png','jpg','jpeg'],true) && is_uploaded_file($_FILES['signature_file']['tmp_name'])) {
+                if (($perr=JnsChecksManager::privateDirError())!=='') $err=$perr;
+                elseif (in_array($ext,['png','jpg','jpeg'],true) && is_uploaded_file($_FILES['signature_file']['tmp_name'])) {
                     $stored=bin2hex(random_bytes(12)).'.'.$ext;
                     move_uploaded_file($_FILES['signature_file']['tmp_name'],JnsChecksManager::privateDir('signature').'/'.$stored);
                     JnsChecksManager::setSetting('JNS_CHECKS_SIGNATURE_FILE',$stored);
@@ -290,7 +299,7 @@ if ($_SERVER['REQUEST_METHOD']==='POST') {
             }
             // account alignment / next check / opening
             $aid=(int)$_POST['account_id'];
-            $db->Execute("UPDATE jns_checks_bank_accounts SET align_x=".(int)$_POST['align_x'].", align_y=".(int)$_POST['align_y'].", next_check_number=".max(1,(int)$_POST['next_check_number']).", opening_balance_cents=".JnsChecksManager::cents($_POST['opening_balance']).", account_last4='".JnsChecksManager::esc(substr(preg_replace('/\D/','',(string)$_POST['account_last4']),-4))."' WHERE account_id=$aid");
+            JnsChecksManager::dbQ("UPDATE jns_checks_bank_accounts SET align_x=".(int)$_POST['align_x'].", align_y=".(int)$_POST['align_y'].", next_check_number=".max(1,(int)$_POST['next_check_number']).", opening_balance_cents=".JnsChecksManager::cents($_POST['opening_balance']).", account_last4='".JnsChecksManager::esc(substr(preg_replace('/\D/','',(string)$_POST['account_last4']),-4))."' WHERE account_id=$aid");
             // check style + per-style alignment + retention + tax settings
             JnsChecksManager::setZbSetting('check_style',JnsChecksPdf::validStyle($_POST['check_style']??null));
             foreach(array_keys(JnsChecksPdf::styles()) as $st){
@@ -308,7 +317,7 @@ if ($_SERVER['REQUEST_METHOD']==='POST') {
                 if (isset($_POST[$k]) && $_POST[$k]!=='') JnsChecksManager::setZbSetting($k,(string)JnsChecksManager::cents($_POST[$k]));
             }
             if (!empty($_POST['tax_federal_brackets_json'])) {
-                $bj=json_decode((string)$_POST['tax_federal_brackets_json'],true);
+                $bj=json_decode(html_entity_decode(html_entity_decode((string)$_POST['tax_federal_brackets_json'],ENT_QUOTES,'UTF-8'),ENT_QUOTES,'UTF-8'),true);
                 if (is_array($bj)) JnsChecksManager::setZbSetting('tax_federal_brackets_json',json_encode($bj));
                 else $err='Federal brackets JSON was not valid — brackets unchanged.';
             }
@@ -372,7 +381,7 @@ $tabOn=in_array($view,['statement'],true)?'reconcile':(in_array($view,['payroll_
 </table>
 <p><small><strong>Labor is separate:</strong> service labor profit goes to the people who did the work (the business keeps only its markup) and is
 <strong>never</strong> combined into store profit. Orders do not reliably split labor from materials
-(service lines with a model starting INST this period: <?php echo $sp['inst_model_lines_n']; ?> lines, <?php echo JnsChecksManager::money($sp['inst_model_revenue_cents']); ?>,
+(service lines matching the optional configured model prefix this period: <?php echo $sp['inst_model_lines_n']; ?> lines, <?php echo JnsChecksManager::money($sp['inst_model_revenue_cents']); ?>,
 which mixes service labor with other charges), so no labor amount is guessed out above — if service jobs were billed
 through orders this period, treat net store profit as including that billing until your accountant splits it.</small></p>
 <p><small>Cost coverage: <?php echo $sp['lines_with_cost_n']; ?> of <?php echo $sp['lines_n']; ?> order lines have a product cost
@@ -586,7 +595,7 @@ document.querySelectorAll('.zb-tick').forEach(function(b){b.addEventListener('ch
 <div class="zb-card"><h3>Upload bank statement (CSV / OFX / QFX / PDF)</h3>
 <form method="post" enctype="multipart/form-data"><?php echo $tokenField; ?><input type="hidden" name="zb_action" value="statement_upload"><input type="hidden" name="account_id" value="<?php echo $accountId; ?>">
 <input type="file" name="statement_file" accept=".csv,.ofx,.qfx,.pdf" required> <button>Upload statement</button>
-<small>Download from your bank's online banking (the same kind of file you would upload to QuickBooks). CSV asks which columns are which the first time, then remembers. PDF is stored for records only, not parsed. Files are stored outside the web root; downloads are audited.</small></form>
+<small>Download from your bank's online banking (the same kind of file you would upload to QuickBooks). CSV asks which columns are which the first time, then remembers. PDF is stored for records only, not parsed. Files are stored in a private folder outside the web root when the host layout allows it; Zen Books refuses uploads if that folder would be web-accessible. Downloads are audited.</small></form>
 <table><tr><th>#</th><th>File</th><th>Type</th><th>Period</th><th class="r">Ending</th><th>Lines</th><th>Status</th><th></th></tr>
 <?php foreach(JnsChecksRecon::statementFiles($accountId) as $f): ?>
 <tr><td><?php echo (int)$f['file_id']; ?></td><td><?php echo zb_e($f['original_filename']); ?><br><small><?php echo zb_e($f['notes']); ?></small></td>
@@ -814,7 +823,7 @@ foreach(JnsChecksRecon::apAging() as $r): foreach($tot as $k=>$v) $tot[$k]+=$r[$
 <?php else: $editEmp=!empty($_GET['employee_id'])?JnsChecksPayroll::employee((int)$_GET['employee_id']):null; $tcEmps=JnsChecksPayroll::timeClockEmployees(); ?>
 <div class="zb-card"><h2>Payroll — proper W-2, employees in their own names</h2>
 <p><small><strong>Federal withholding is an ESTIMATE</strong> (configurable percentage-method brackets in Settings).
-Verify the tax settings with your accountant / IRS Pub 15-T before paying anyone for real. Florida state tax defaults to $0.
+Verify the tax settings with your accountant / IRS Pub 15-T before paying anyone for real. State withholding defaults to 0% — set your state's rate in Settings.
 Only SSN last-4 is stored here — full SSNs stay with your accountant.</small></p></div>
 
 <div class="zb-card"><h3>Employees</h3>
@@ -856,7 +865,7 @@ Hire date <input type="date" name="hire_date" value="<?php echo zb_e($editEmp['h
 <label><input type="checkbox" name="active" value="1" <?php echo !$editEmp||$editEmp['active']?'checked':''; ?>> Active</label>
 SSN last 4 <input name="ssn_last4" value="<?php echo zb_e($editEmp['ssn_last4']??''); ?>" size="5" maxlength="4"></p>
 <p>Address <input name="address1" value="<?php echo zb_e($editEmp['address1']??''); ?>" size="30">
-City <input name="city" value="<?php echo zb_e($editEmp['city']??''); ?>"> State <input name="state" value="<?php echo zb_e($editEmp['state']??'FL'); ?>" size="4">
+City <input name="city" value="<?php echo zb_e($editEmp['city']??''); ?>"> State <input name="state" value="<?php echo zb_e($editEmp['state']??''); ?>" size="4">
 ZIP <input name="postcode" value="<?php echo zb_e($editEmp['postcode']??''); ?>" size="10"></p>
 <p>Pay type <select name="pay_type"><option value="hourly" <?php echo ($editEmp['pay_type']??'')==='hourly'?'selected':''; ?>>Hourly</option>
 <option value="salary" <?php echo ($editEmp['pay_type']??'')==='salary'?'selected':''; ?>>Salary</option></select>
@@ -1003,7 +1012,10 @@ Check style <select name="style"><?php foreach(JnsChecksPdf::styles() as $sk=>$s
 <div class="zb-card"><h2>Settings</h2>
 <form method="post" enctype="multipart/form-data"><?php echo $tokenField; ?><input type="hidden" name="zb_action" value="save_settings">
 <input type="hidden" name="account_id" value="<?php echo (int)$a['account_id']; ?>">
-<p>Allowed admin profile ids (print/void/reconcile) <input name="allowed_profiles" value="<?php echo zb_e(JnsChecksManager::setting('JNS_CHECKS_ALLOWED_PROFILES','1')); ?>"> <small>1 = Superuser</small></p>
+<p>Allowed admin profile ids (print/void/reconcile) <input name="allowed_profiles" value="<?php echo zb_e(JnsChecksManager::setting('JNS_CHECKS_ALLOWED_PROFILES','1')); ?>"> <small>1 = Superuser (always allowed, cannot be locked out)</small></p>
+<p>Time zone <input name="timezone" value="<?php echo zb_e(JnsChecksManager::timezone()); ?>" size="28"> <small>IANA name, e.g. America/New_York</small></p>
+<p>Service model prefix <input name="service_model_prefix" value="<?php echo zb_e(JnsChecksManager::zbSetting('service_model_prefix','')); ?>" size="12"> <small>optional; blank = no service-line memo split</small>
+Excluded order status ids <input name="excluded_order_status_ids" value="<?php echo zb_e(JnsChecksManager::zbSetting('excluded_order_status_ids','')); ?>" size="16"> <small>blank = auto-detect cancelled/refunded/quote by status name</small></p>
 <p><label><input type="checkbox" name="signature_enabled" value="1" <?php echo JnsChecksManager::setting('JNS_CHECKS_SIGNATURE_ENABLED','0')==='1'?'checked':''; ?>> Print signature image on checks</label>
 Signature image <input type="file" name="signature_file" accept=".png,.jpg,.jpeg"> <small>Off = hand-sign (default)</small></p>
 <p>Bank account: <?php echo zb_e($a['name'].' — '.$a['bank_name']); ?> · Last 4 <input name="account_last4" value="<?php echo zb_e($a['account_last4']); ?>" size="5">
@@ -1038,7 +1050,7 @@ Additional Medicare <input name="tax_medicare_additional_rate_bp" value="<?php e
 <input name="tax_futa_wage_base_cents" value="<?php echo $dol('tax_futa_wage_base_cents',700000); ?>" size="10"> ·
 SUTA (employer) <input name="tax_suta_rate_bp" value="<?php echo $pct('tax_suta_rate_bp',270); ?>" size="6">% on first $
 <input name="tax_suta_wage_base_cents" value="<?php echo $dol('tax_suta_wage_base_cents',700000); ?>" size="10"> ·
-State withholding <input name="tax_state_rate_bp" value="<?php echo $pct('tax_state_rate_bp',0); ?>" size="6">% <small>(Florida = 0)</small></p>
+State withholding <input name="tax_state_rate_bp" value="<?php echo $pct('tax_state_rate_bp',0); ?>" size="6">% <small>(set for your state; 0 if none)</small></p>
 <p>Standard deduction built into federal estimate: single $ <input name="tax_std_deduction_single_cents" value="<?php echo $dol('tax_std_deduction_single_cents',1500000); ?>" size="10">
 married $ <input name="tax_std_deduction_married_cents" value="<?php echo $dol('tax_std_deduction_married_cents',3000000); ?>" size="10">
 head $ <input name="tax_std_deduction_head_cents" value="<?php echo $dol('tax_std_deduction_head_cents',2250000); ?>" size="10"></p>

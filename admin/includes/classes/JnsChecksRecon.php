@@ -188,6 +188,7 @@ class JnsChecksRecon
             JnsChecksManager::audit('statement_upload_duplicate','statement_file',(int)$dup['file_id'],['file'=>$orig,'sha256'=>$sha]);
             return [0,'This exact statement file was already uploaded as #'.$dup['file_id'].' ('.$dup['original_filename'].'). Duplicate blocked — nothing imported twice.',false];
         }
+        if (($e=JnsChecksManager::privateDirError())!=='') return [0,$e,false];
         $stored=bin2hex(random_bytes(16)).'.'.$ext;
         $dest=JnsChecksManager::privateDir('statements').'/'.$stored;
         $moved=$isUpload?move_uploaded_file($file['tmp_name'],$dest):copy($file['tmp_name'],$dest);
@@ -215,7 +216,7 @@ class JnsChecksRecon
         $f=self::statementFile($fileId); if (!$f) return [[],[]];
         $path=self::statementPath($f); if (!is_file($path)) return [[],[]];
         $fh=fopen($path,'r'); if (!$fh) return [[],[]];
-        $rows=[]; while(count($rows)<6 && ($r=fgetcsv($fh))!==false) $rows[]=$r; fclose($fh);
+        $rows=[]; while(count($rows)<6 && ($r=fgetcsv($fh, 0, ',', '"', '\\'))!==false) $rows[]=$r; fclose($fh);
         if (!$rows) return [[],[]];
         return [$rows[0], array_slice($rows,1)];
     }
@@ -244,6 +245,7 @@ class JnsChecksRecon
     /** $mapping: date,description,amount,debit,credit,check (column indexes, -1 = none; amount OR debit+credit) */
     public static function parseCsv(int $fileId, array $mapping, bool $remember=true): string
     {
+        if (!JnsChecksManager::canMoney()) return 'Not allowed for your admin profile.';
         $f=self::statementFile($fileId); if (!$f) return 'Statement file not found.';
         $path=self::statementPath($f); if (!is_file($path)) return 'Stored statement file is missing.';
         $m=[];
@@ -251,7 +253,7 @@ class JnsChecksRecon
         if ($m['date']<0 || ($m['amount']<0 && $m['debit']<0 && $m['credit']<0)) return 'Map at least the Date column and an Amount (or Debit/Credit) column.';
         $fh=fopen($path,'r'); if (!$fh) return 'Could not open the stored CSV.';
         $lines=[]; $errors=[]; $rowNo=0; $headerSkipped=false;
-        while (($r=fgetcsv($fh))!==false) {
+        while (($r=fgetcsv($fh, 0, ',', '"', '\\'))!==false) {
             $rowNo++;
             if ($r===[null] || (count($r)===1 && trim((string)$r[0])==='')) continue;
             $date=self::parseDate($r[$m['date']]??'');
@@ -391,6 +393,7 @@ class JnsChecksRecon
     }
     public static function suggestMatches(int $fileId): int
     {
+        if (!JnsChecksManager::canMoney()) return 0;
         $f=self::statementFile($fileId); if (!$f) return 0;
         $aid=(int)$f['account_id'];
         $lines=self::rows("SELECT * FROM jns_checks_statement_lines WHERE file_id=$fileId AND match_status IN ('unmatched','suggested') ORDER BY line_id");
@@ -630,7 +633,7 @@ class JnsChecksRecon
         $stamp=str_replace('-','',$from).'-'.str_replace('-','',$to);
         $csv=function(array $rows): string {
             $out=fopen('php://temp','r+');
-            foreach($rows as $r) fputcsv($out,$r);
+            foreach($rows as $r) fputcsv($out,$r,',','"','\\');
             rewind($out); $s=stream_get_contents($out); fclose($out); return $s;
         };
 
@@ -823,10 +826,10 @@ class JnsChecksRecon
     /**
      * Store profit, transparent components. Labor profit is SEPARATE;
      * service labor cannot be reliably split from products/materials in orders
-     * (service lines, model starting INST, may include other charges), so it is shown as a memo line
+     * (service lines identified by the optional configured model prefix), so it is shown as a memo line
      * and NOT guessed out of store profit.
      * Revenue = SUM(order_total - order_tax), excl. cancelled/refunded/quote orders.
-     * Product cost = qty x CURRENT products.products_cost (orders store no cost).
+     * Product cost uses optional products.products_cost when that column exists; otherwise cost is unknown/$0 and flagged.
      */
     public static function storeProfit(string $period): array
     {
@@ -845,14 +848,19 @@ class JnsChecksRecon
             $end=(new DateTime($today))->modify('first day of next month')->format('Y-m-d');
             $label='This month ('.date('F Y',strtotime($start)).')';
         }
-        $w="o.orders_status NOT IN (8,9,12) AND o.date_purchased>='$start 00:00:00' AND o.date_purchased<'$end 00:00:00'";
+        $w=JnsChecksManager::excludedStatusSql('o.orders_status')." AND o.date_purchased>='$start 00:00:00' AND o.date_purchased<'$end 00:00:00'";
         $c=function($v){ return (int)round(((float)$v)*100); };
         try {
             $o=self::one("SELECT COUNT(*) n, COALESCE(SUM(o.order_total-o.order_tax),0) revenue, COALESCE(SUM(o.order_tax),0) tax FROM orders o WHERE $w");
             $sub=self::one("SELECT COALESCE(SUM(ot.value),0) s FROM orders_total ot JOIN orders o ON o.orders_id=ot.orders_id WHERE $w AND ot.class='ot_subtotal'");
             $ship=self::one("SELECT COALESCE(SUM(ot.value),0) s FROM orders_total ot JOIN orders o ON o.orders_id=ot.orders_id WHERE $w AND ot.class='ot_shipping'");
-            $lines=self::one("SELECT COUNT(*) n, COALESCE(SUM(CASE WHEN p.products_cost>0 THEN 1 ELSE 0 END),0) n_cost, COALESCE(SUM(op.final_price*op.products_quantity),0) line_rev, COALESCE(SUM(CASE WHEN p.products_cost>0 THEN op.final_price*op.products_quantity ELSE 0 END),0) line_rev_cost, COALESCE(SUM(op.products_quantity*COALESCE(p.products_cost,0)),0) cost FROM orders_products op JOIN orders o ON o.orders_id=op.orders_id LEFT JOIN products p ON p.products_id=op.products_id WHERE $w");
-            $inst=self::one("SELECT COALESCE(SUM(op.final_price*op.products_quantity),0) rev, COUNT(*) n FROM orders_products op JOIN orders o ON o.orders_id=op.orders_id WHERE $w AND op.products_model LIKE 'INST%'");
+            if (JnsChecksManager::columnExists('products','products_cost')) {
+                $lines=self::one("SELECT COUNT(*) n, COALESCE(SUM(CASE WHEN p.products_cost>0 THEN 1 ELSE 0 END),0) n_cost, COALESCE(SUM(op.final_price*op.products_quantity),0) line_rev, COALESCE(SUM(CASE WHEN p.products_cost>0 THEN op.final_price*op.products_quantity ELSE 0 END),0) line_rev_cost, COALESCE(SUM(op.products_quantity*COALESCE(p.products_cost,0)),0) cost FROM orders_products op JOIN orders o ON o.orders_id=op.orders_id LEFT JOIN products p ON p.products_id=op.products_id WHERE $w");
+            } else {
+                $lines=self::one("SELECT COUNT(*) n, 0 n_cost, COALESCE(SUM(op.final_price*op.products_quantity),0) line_rev, 0 line_rev_cost, 0 cost FROM orders_products op JOIN orders o ON o.orders_id=op.orders_id WHERE $w");
+            }
+            $servicePrefix=trim(JnsChecksManager::zbSetting('service_model_prefix',''));
+            $inst=$servicePrefix!=='' ? self::one("SELECT COALESCE(SUM(op.final_price*op.products_quantity),0) rev, COUNT(*) n FROM orders_products op JOIN orders o ON o.orders_id=op.orders_id WHERE $w AND op.products_model LIKE '".JnsChecksManager::esc($servicePrefix)."%'") : ['rev'=>0,'n'=>0];
         } catch (Exception $e) {
             return ['period'=>$period,'label'=>$label,'start'=>$start,'end'=>$end,'error'=>'Orders tables not readable.'];
         }
@@ -885,7 +893,7 @@ class JnsChecksRecon
         $monthEnd=(clone $d)->modify('first day of next month')->format('Y-m-d');
         $c=function($v){ return (int)round(((float)$v)*100); };
         $collected=function($start,$end) use ($c){
-            try { $r=self::one("SELECT COUNT(*) n, COALESCE(SUM(o.order_tax),0) tax FROM orders o WHERE o.orders_status NOT IN (8,9,12) AND o.date_purchased>='$start 00:00:00' AND o.date_purchased<'$end 00:00:00'");
+            try { $r=self::one("SELECT COUNT(*) n, COALESCE(SUM(o.order_tax),0) tax FROM orders o WHERE ".JnsChecksManager::excludedStatusSql('o.orders_status')." AND o.date_purchased>='$start 00:00:00' AND o.date_purchased<'$end 00:00:00'");
             return ['cents'=>$c($r['tax']),'orders_n'=>(int)$r['n']]; } catch(Exception $e){ return ['cents'=>0,'orders_n'=>0]; }
         };
         $recorded=function($start,$end){

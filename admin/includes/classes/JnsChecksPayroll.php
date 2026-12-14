@@ -84,8 +84,8 @@ class JnsChecksPayroll
     // ---------------- Time Clock hours import ----------------
     public static function timeClockEmployees(): array
     {
-        try { return self::rows("SELECT employee_id, name, active FROM jns_time_clock_employees ORDER BY name"); }
-        catch (Exception $e) { return []; }
+        if (!JnsChecksManager::tableExists('jns_time_clock_employees')) return [];
+        return self::rows("SELECT employee_id, name, active FROM jns_time_clock_employees ORDER BY name");
     }
     /**
      * Hours from Time Clock for a period. Returns
@@ -96,9 +96,8 @@ class JnsChecksPayroll
     {
         $tcId=(int)($employee['time_clock_employee_id']??0);
         if (!$tcId) return [0,0,['No Time Clock employee linked — enter hours manually.']];
-        try {
-            $events=self::rows("SELECT action, event_at FROM jns_time_clock_events WHERE employee_id=$tcId AND event_at>='$periodStart 00:00:00' AND event_at<='$periodEnd 23:59:59' ORDER BY event_at, event_id");
-        } catch (Exception $e) { return [0,0,['Time Clock tables not available.']]; }
+        if (!JnsChecksManager::tableExists('jns_time_clock_events')) return [0,0,['Optional Time Clock tables are not installed — enter hours manually.']];
+        $events=self::rows("SELECT action, event_at FROM jns_time_clock_events WHERE employee_id=$tcId AND event_at>='$periodStart 00:00:00' AND event_at<='$periodEnd 23:59:59' ORDER BY event_at, event_id");
         $flags=[]; $open=null; $byWeek=[];
         foreach($events as $ev){
             if ($ev['action']==='in') {
@@ -172,7 +171,7 @@ class JnsChecksPayroll
         }
         $taxable=max(0,$taxableEarnings-$preTax);
         $prior=self::ytdPrior((int)$item['employee_id'],$item['pay_date'],$itemId);
-        // federal (estimate) + state (FL 0 default, configurable flat %)
+        // federal (estimate) + state (configurable flat %, default 0)
         $fed=self::federalWithholding($emp,$taxable);
         $state=(int)round($taxable*self::taxSetting('tax_state_rate_bp',0)/10000);
         // Social Security with wage base

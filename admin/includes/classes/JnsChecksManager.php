@@ -2,12 +2,38 @@
 /** Zen Books (JnsChecks) Phases 1-3 manager. Money = integer cents. MyISAM. */
 class JnsChecksManager
 {
-    public static function now(): string { return (new DateTime('now', new DateTimeZone('America/New_York')))->format('Y-m-d H:i:s'); }
-    public static function today(): string { return (new DateTime('now', new DateTimeZone('America/New_York')))->format('Y-m-d'); }
+    public static function timezone(): string {
+        $tz = '';
+        // Avoid a settings-table query before schema exists during install.
+        try { $tz = self::tableExists('jns_checks_settings') ? self::zbSetting('timezone','') : ''; } catch (Throwable $e) { $tz=''; }
+        if ($tz==='' || !in_array($tz, timezone_identifiers_list(), true)) $tz = date_default_timezone_get() ?: 'UTC';
+        return $tz;
+    }
+    public static function now(): string { return (new DateTime('now', new DateTimeZone(self::timezone())))->format('Y-m-d H:i:s'); }
+    public static function today(): string { return (new DateTime('now', new DateTimeZone(self::timezone())))->format('Y-m-d'); }
+    public static function tableName(string $table): string { return (defined('DB_PREFIX') ? DB_PREFIX : '') . $table; }
+    public static function tableExists(string $table): bool {
+        $r=self::one("SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='".self::esc(self::tableName($table))."'");
+        return !empty($r);
+    }
+    public static function columnExists(string $table, string $column): bool {
+        $r=self::one("SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='".self::esc(self::tableName($table))."' AND COLUMN_NAME='".self::esc($column)."'");
+        return !empty($r);
+    }
+    /** Translate unprefixed table names in plugin SQL to DB_PREFIX names. */
+    private static function prefixSql(string $sql): string {
+        $prefix = defined('DB_PREFIX') ? (string)DB_PREFIX : '';
+        if ($prefix==='') return $sql;
+        $tables=['jns_checks_bank_accounts','jns_checks_vendors','jns_checks_bills','jns_checks_bill_lines','jns_checks_bill_files','jns_checks_payments','jns_checks_payment_allocations','jns_checks_register_entries','jns_checks_reconciliations','jns_checks_statement_files','jns_checks_statement_lines','jns_checks_audit','jns_checks_settings','jns_checks_employees','jns_checks_employee_recurring','jns_checks_pay_runs','jns_checks_pay_run_items','jns_checks_pay_run_lines','jns_time_clock_employees','jns_time_clock_events','configuration_group','configuration','admin_pages_to_profiles','admin','orders_products','orders_total','orders_status','orders','products'];
+        foreach($tables as $t){
+            $sql=preg_replace('/(?<![A-Za-z0-9_.])'.preg_quote($t,'/').'(?![A-Za-z0-9_])/', $prefix.$t, $sql);
+        }
+        return $sql;
+    }
     public static function cents($v): int { $v = str_replace([',','$',' '], '', trim((string)$v)); if ($v===''||!is_numeric($v)) return 0; return (int)round(((float)$v)*100); }
     public static function money(int $c): string { return ($c<0?'-$':'$') . number_format(abs($c)/100, 2); }
     public static function esc($s): string { global $db; return $db->prepare_input((string)$s); }
-    private static function q(string $sql) { global $db; return $db->Execute($sql); }
+    private static function q(string $sql) { global $db; return $db->Execute(self::prefixSql($sql)); }
     private static function rows(string $sql): array { $r=self::q($sql); $o=[]; while(!$r->EOF){$o[]=$r->fields;$r->MoveNext();} return $o; }
     private static function one(string $sql) { $r=self::rows($sql); return $r[0] ?? null; }
     public static function dbQ(string $sql) { return self::q($sql); }
@@ -79,9 +105,18 @@ class JnsChecksManager
             'head'=>[[1700000,1000],[6485000,1200],[10335000,2200],[19730000,2400],[25050000,3200],[62635000,3500],[null,3700]],
           ]),
         ];
+        $existingInstall = self::tableExists('jns_checks_bank_accounts') && self::one("SELECT account_id FROM jns_checks_bank_accounts LIMIT 1");
+        $seeds['timezone'] = $existingInstall ? 'America/New_York' : (date_default_timezone_get() ?: 'UTC');
+        $seeds['service_model_prefix'] = $existingInstall ? 'INST' : '';
+        $seeds['excluded_order_status_ids'] = '';
+        $seeds['tax_year_note'] = 'Seeded federal figures are 2025 estimates; verify for the current tax year.';
         foreach ($seeds as $k=>$v) self::q("INSERT IGNORE INTO jns_checks_settings (setting_key, setting_value) VALUES ('".self::esc($k)."','".self::esc($v)."')");
-        // Hidden config group 908
-        self::q("INSERT IGNORE INTO configuration_group (configuration_group_id, configuration_group_title, configuration_group_description, sort_order, visible) VALUES (908, 'Zen Books', 'Zen Books checks and bank settings', 908, 0)");
+        // Hidden configuration group: reuse ours by title, never claim a fixed id.
+        $group=self::one("SELECT configuration_group_id FROM configuration_group WHERE configuration_group_title='Zen Books' ORDER BY configuration_group_id LIMIT 1");
+        if (!$group) {
+            self::q("INSERT INTO configuration_group (configuration_group_title, configuration_group_description, sort_order, visible) VALUES ('Zen Books', 'Zen Books checks and bank settings', 0, 0)");
+            global $db; $groupId=(int)$db->Insert_ID();
+        } else $groupId=(int)$group['configuration_group_id'];
         $defs = [
             ['JNS_CHECKS_ALLOWED_PROFILES','1','Admin profile ids allowed to print/void/reconcile (comma list)'],
             ['JNS_CHECKS_SIGNATURE_ENABLED','0','Print signature image on checks (1=yes, 0=hand-sign)'],
@@ -90,7 +125,7 @@ class JnsChecksManager
             ['JNS_CHECKS_STATEMENT_RETENTION_MONTHS','24','Statement retention months (0=keep forever)'],
         ];
         foreach ($defs as $d) {
-            self::q("INSERT IGNORE INTO configuration (configuration_title, configuration_key, configuration_value, configuration_description, configuration_group_id, sort_order, date_added) VALUES ('".self::esc($d[0])."','".$d[0]."','".self::esc($d[1])."','".self::esc($d[2])."',908,0,NOW())");
+            self::q("INSERT IGNORE INTO configuration (configuration_title, configuration_key, configuration_value, configuration_description, configuration_group_id, sort_order, date_added) VALUES ('".self::esc($d[0])."','".$d[0]."','".self::esc($d[1])."','".self::esc($d[2])."'," . $groupId . ",0,NOW())");
         }
         if (!self::one("SELECT account_id FROM jns_checks_bank_accounts LIMIT 1")) {
             self::q("INSERT INTO jns_checks_bank_accounts (name,bank_name,opening_balance_cents,opening_date,next_check_number,date_added) VALUES ('Operating','',0,'".self::today()."',1001,NOW())");
@@ -118,18 +153,52 @@ class JnsChecksManager
         return $r ? ['id'=>(int)$r['admin_id'],'name'=>(string)$r['admin_name'],'profile'=>(int)$r['admin_profile']] : ['id'=>0,'name'=>'','profile'=>0];
     }
     public static function canMoney(): bool {
+        $profile=self::currentAdmin()['profile'];
+        if ($profile===1) return true; // Superuser can never be locked out.
         $allowed = array_map('intval', array_filter(array_map('trim', explode(',', self::setting('JNS_CHECKS_ALLOWED_PROFILES','1')))));
-        return in_array(self::currentAdmin()['profile'], $allowed, true);
+        return in_array($profile, $allowed, true);
     }
     public static function audit(string $action, string $type, int $id, array $detail=[]): void {
         $a = self::currentAdmin();
         self::q("INSERT INTO jns_checks_audit (admin_id,admin_name,action,entity_type,entity_id,detail,created_at) VALUES (".$a['id'].",'".self::esc($a['name'])."','".self::esc($action)."','".self::esc($type)."',$id,'".self::esc(json_encode($detail))."',NOW())");
     }
+    public static function privateBase(): string { return dirname(rtrim(DIR_FS_CATALOG,'/')) . '/private/jns_checks'; }
+    public static function privateDirIsSafe(): bool {
+        $base=self::privateBase();
+        $doc=isset($_SERVER['DOCUMENT_ROOT']) ? rtrim((string)$_SERVER['DOCUMENT_ROOT'],'/') : '';
+        if ($doc==='') return true;
+        $realBase=$base; $realDoc=$doc;
+        // Compare normalized paths; if private base is document root or below it, unsafe.
+        return !($realBase===$realDoc || strpos($realBase.'/', $realDoc.'/')===0);
+    }
+    public static function privateDirError(): string {
+        return self::privateDirIsSafe() ? '' : 'Private file storage would fall inside the web root on this subfolder install, so Zen Books refused to store the file. Move the store/private folder outside the document root or ask your host for a non-web-accessible private directory.';
+    }
     public static function privateDir(string $sub=''): string {
-        $base = dirname(rtrim(DIR_FS_CATALOG,'/')) . '/private/jns_checks';
+        $base = self::privateBase();
         $dir = $sub ? $base.'/'.$sub : $base;
         if (!is_dir($dir)) @mkdir($dir, 0750, true);
+        foreach(array_unique([$base,$dir]) as $d){
+            if (is_dir($d)) {
+                if (!is_file($d.'/.htaccess')) @file_put_contents($d.'/.htaccess',"Require all denied\nDeny from all\n");
+                if (!is_file($d.'/index.html')) @file_put_contents($d.'/index.html','');
+            }
+        }
         return $dir;
+    }
+    /** Order statuses excluded from profit/tax/deposit figures. Setting overrides name lookup. */
+    public static function excludedOrderStatusIds(): array {
+        $raw=self::tableExists('jns_checks_settings') ? trim(self::zbSetting('excluded_order_status_ids','')) : '';
+        if ($raw!=='') return array_values(array_unique(array_filter(array_map('intval',explode(',',$raw)))));
+        if (!self::tableExists('orders_status')) return [];
+        $rows=self::rows("SELECT orders_status_id, orders_status_name FROM orders_status");
+        $ids=[];
+        foreach($rows as $r){ if (preg_match('/cancel|refund|quote/i',(string)$r['orders_status_name'])) $ids[]=(int)$r['orders_status_id']; }
+        return array_values(array_unique($ids));
+    }
+    public static function excludedStatusSql(string $column='orders_status'): string {
+        $ids=self::excludedOrderStatusIds();
+        return $ids ? $column.' NOT IN ('.implode(',',$ids).')' : '1=1';
     }
 
     // Vendors / accounts / bills
@@ -225,6 +294,7 @@ class JnsChecksManager
         $ext = strtolower(pathinfo($file['name']??'', PATHINFO_EXTENSION));
         if (!in_array($ext,['pdf','jpg','jpeg','png','eml','msg'],true)) return 'Bill file must be PDF, JPG, PNG, EML or MSG.';
         if (($file['size']??0) > 20*1024*1024) return 'Bill file too large (20MB max).';
+        if (($e=self::privateDirError())!=='') return $e;
         $stored = bin2hex(random_bytes(16)).'.'.$ext;
         $dest = self::privateDir('bills').'/'.$stored;
         if (!move_uploaded_file($file['tmp_name'],$dest)) return 'Could not store bill file.';
@@ -254,6 +324,7 @@ class JnsChecksManager
     public static function payRun(int $accountId, string $date, int $startCheck, array $items, string $runToken, string $method='check'): array {
         global $db;
         if (!self::canMoney()) return [[],'Your admin profile is not allowed to print/pay checks.'];
+        if (!self::validDate($date)) return [[],'Enter a valid payment date (YYYY-MM-DD).'];
         $existing = self::rows("SELECT payment_id FROM jns_checks_payments WHERE run_token='".self::esc($runToken)."' AND run_token<>''");
         if ($existing) return [array_map(fn($r)=>(int)$r['payment_id'],$existing),'']; // idempotent double-submit
         // group by vendor
@@ -389,6 +460,7 @@ class JnsChecksManager
     }
     public static function addRegisterEntry(int $accountId,string $date,string $type,string $payee,string $memo,int $signedCents,string $sourceRef=''): int {
         global $db;
+        if (!self::validDate($date)) $date=self::today();
         self::q("INSERT INTO jns_checks_register_entries (account_id,entry_date,type,payee_or_source,memo,amount_cents,source_ref,status,created_by_admin_id,date_added) VALUES ($accountId,'".self::esc($date)."','".self::esc($type)."','".self::esc($payee)."','".self::esc($memo)."',$signedCents,'".self::esc($sourceRef)."','uncleared',".self::currentAdmin()['id'].",NOW())");
         $id=(int)$db->Insert_ID(); self::audit('register_add','register_entry',$id,['type'=>$type,'amount_cents'=>$signedCents]); return $id;
     }
@@ -396,7 +468,7 @@ class JnsChecksManager
     public static function depositSuggestions(int $days=14): array {
         $since=(new DateTime(self::today()))->modify('-'.$days.' days')->format('Y-m-d');
         try {
-            $rows=self::rows("SELECT DATE(date_purchased) AS d, COUNT(*) AS n, COALESCE(SUM(order_total),0) AS total FROM orders WHERE date_purchased>='$since 00:00:00' AND orders_status NOT IN (8) GROUP BY DATE(date_purchased) ORDER BY d DESC");
+            $rows=self::rows("SELECT DATE(date_purchased) AS d, COUNT(*) AS n, COALESCE(SUM(order_total),0) AS total FROM orders WHERE date_purchased>='$since 00:00:00' AND ".self::excludedStatusSql('orders_status')." GROUP BY DATE(date_purchased) ORDER BY d DESC");
         } catch (Exception $e) { return []; }
         $out=[];
         foreach($rows as $r){
