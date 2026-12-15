@@ -44,7 +44,7 @@ class JnsChecksManager
     public static function ensureSchema(): void
     {
         $t = [
-        "CREATE TABLE IF NOT EXISTS jns_checks_bank_accounts (account_id INT AUTO_INCREMENT PRIMARY KEY, name VARCHAR(100) NOT NULL, bank_name VARCHAR(100) DEFAULT '', account_last4 VARCHAR(4) DEFAULT '', opening_balance_cents BIGINT NOT NULL DEFAULT 0, opening_date DATE NULL, next_check_number INT NOT NULL DEFAULT 1001, check_stock_format VARCHAR(30) NOT NULL DEFAULT 'voucher', align_x INT NOT NULL DEFAULT 0, align_y INT NOT NULL DEFAULT 0, active TINYINT NOT NULL DEFAULT 1, sort_order INT NOT NULL DEFAULT 0, date_added DATETIME NULL) ENGINE=MyISAM DEFAULT CHARSET=utf8mb4",
+        "CREATE TABLE IF NOT EXISTS jns_checks_bank_accounts (account_id INT AUTO_INCREMENT PRIMARY KEY, name VARCHAR(100) NOT NULL, bank_name VARCHAR(100) DEFAULT '', account_type VARCHAR(20) NOT NULL DEFAULT 'bank', account_last4 VARCHAR(4) DEFAULT '', opening_balance_cents BIGINT NOT NULL DEFAULT 0, opening_date DATE NULL, next_check_number INT NOT NULL DEFAULT 1001, check_stock_format VARCHAR(30) NOT NULL DEFAULT 'voucher', align_x INT NOT NULL DEFAULT 0, align_y INT NOT NULL DEFAULT 0, active TINYINT NOT NULL DEFAULT 1, sort_order INT NOT NULL DEFAULT 0, date_added DATETIME NULL) ENGINE=MyISAM DEFAULT CHARSET=utf8mb4",
         "CREATE TABLE IF NOT EXISTS jns_checks_vendors (vendor_id INT AUTO_INCREMENT PRIMARY KEY, name VARCHAR(150) NOT NULL, remit_name VARCHAR(150) DEFAULT '', address1 VARCHAR(150) DEFAULT '', address2 VARCHAR(150) DEFAULT '', city VARCHAR(100) DEFAULT '', state VARCHAR(50) DEFAULT '', postcode VARCHAR(20) DEFAULT '', country VARCHAR(100) DEFAULT 'United States', phone VARCHAR(50) DEFAULT '', email VARCHAR(150) DEFAULT '', account_number VARCHAR(100) DEFAULT '', default_terms_days INT NOT NULL DEFAULT 30, credit_limit_cents BIGINT NOT NULL DEFAULT 0, default_category VARCHAR(100) DEFAULT '', payee_type VARCHAR(20) NOT NULL DEFAULT 'vendor', is_1099 TINYINT NOT NULL DEFAULT 0, tax_id_last4 VARCHAR(4) DEFAULT '', manufacturers_id INT NULL, notes TEXT, active TINYINT NOT NULL DEFAULT 1, date_added DATETIME NULL, last_modified DATETIME NULL, KEY idx_name (name)) ENGINE=MyISAM DEFAULT CHARSET=utf8mb4",
         "CREATE TABLE IF NOT EXISTS jns_checks_bills (bill_id INT AUTO_INCREMENT PRIMARY KEY, vendor_id INT NOT NULL, invoice_number VARCHAR(100) NOT NULL, bill_date DATE NOT NULL, due_date DATE NULL, amount_cents BIGINT NOT NULL, amount_paid_cents BIGINT NOT NULL DEFAULT 0, status VARCHAR(20) NOT NULL DEFAULT 'open', memo VARCHAR(255) DEFAULT '', entered_by_admin_id INT NOT NULL DEFAULT 0, date_added DATETIME NULL, last_modified DATETIME NULL, UNIQUE KEY uq_vendor_invoice (vendor_id, invoice_number), KEY idx_status_due (status, due_date)) ENGINE=MyISAM DEFAULT CHARSET=utf8mb4",
         "CREATE TABLE IF NOT EXISTS jns_checks_bill_lines (line_id INT AUTO_INCREMENT PRIMARY KEY, bill_id INT NOT NULL, description VARCHAR(255) DEFAULT '', category VARCHAR(100) DEFAULT '', amount_cents BIGINT NOT NULL DEFAULT 0, KEY idx_bill (bill_id)) ENGINE=MyISAM DEFAULT CHARSET=utf8mb4",
@@ -86,8 +86,9 @@ class JnsChecksManager
           ['jns_checks_vendors','credit_limit_cents',"BIGINT NOT NULL DEFAULT 0"],
           ['jns_checks_vendors','payee_type',"VARCHAR(20) NOT NULL DEFAULT 'vendor'"],
         ];
+        if (!self::columnExists('jns_checks_bank_accounts','account_type')) self::q("ALTER TABLE jns_checks_bank_accounts ADD COLUMN account_type VARCHAR(20) NOT NULL DEFAULT 'bank' AFTER bank_name");
         foreach ($adds as [$tbl,$col,$def]) {
-            $exists = self::one("SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='" . self::esc(self::tableName($tbl)) . "' AND COLUMN_NAME='$col'");
+            $exists = self::one("SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='$tbl' AND COLUMN_NAME='$col'");
             if (!$exists) self::q("ALTER TABLE $tbl ADD COLUMN $col $def");
         }
         // settings seeds (tax figures are ESTIMATES - verify with your accountant / IRS Pub 15-T)
@@ -105,8 +106,9 @@ class JnsChecksManager
             'head'=>[[1700000,1000],[6485000,1200],[10335000,2200],[19730000,2400],[25050000,3200],[62635000,3500],[null,3700]],
           ]),
         ];
-        $seeds['timezone'] = date_default_timezone_get() ?: 'UTC';
-        $seeds['service_model_prefix'] = '';
+        $existingInstall = self::tableExists('jns_checks_bank_accounts') && self::one("SELECT account_id FROM jns_checks_bank_accounts LIMIT 1");
+        $seeds['timezone'] = $existingInstall ? 'America/New_York' : (date_default_timezone_get() ?: 'UTC');
+        $seeds['service_model_prefix'] = $existingInstall ? 'INST' : '';
         $seeds['excluded_order_status_ids'] = '';
         $seeds['tax_year_note'] = 'Seeded federal figures are 2025 estimates; verify for the current tax year.';
         foreach ($seeds as $k=>$v) self::q("INSERT IGNORE INTO jns_checks_settings (setting_key, setting_value) VALUES ('".self::esc($k)."','".self::esc($v)."')");
@@ -203,6 +205,45 @@ class JnsChecksManager
     // Vendors / accounts / bills
     public static function accounts(): array { return self::rows("SELECT * FROM jns_checks_bank_accounts WHERE active=1 ORDER BY sort_order, account_id"); }
     public static function account(int $id) { return self::one("SELECT * FROM jns_checks_bank_accounts WHERE account_id=$id"); }
+    public static function accountType($a): string { $t=is_array($a)?(string)($a['account_type']??'bank'):(string)$a; return in_array($t,['bank','paypal','cash','other'],true)?$t:'bank'; }
+    public static function accountTypeLabel($a): string { return ['bank'=>'Bank','paypal'=>'PayPal','cash'=>'Cash','other'=>'Other'][self::accountType($a)]; }
+    public static function accountLabel(array $a): string { $n=trim((string)$a['name']); $b=trim((string)($a['bank_name']??'')); return $b!=='' && stripos($n,$b)===false ? $n.' — '.$b : $n; }
+    /** Add an account (bank, PayPal, cash, other). Returns [account_id,error]. */
+    public static function addAccount(array $d): array {
+        global $db;
+        if (!self::canMoney()) return [0,'Not allowed for your admin profile.'];
+        $name=trim((string)($d['name']??'')); if ($name==='') return [0,'Account name required.'];
+        $type=self::accountType((string)($d['account_type']??'bank'));
+        if (self::one("SELECT account_id FROM jns_checks_bank_accounts WHERE active=1 AND LOWER(name)='".self::esc(strtolower($name))."' AND account_type='".self::esc($type)."'")) return [0,'An active '.$name.' account already exists — not added twice.'];
+        $open=self::validDate($d['opening_date']??'') ? $d['opening_date'] : self::today();
+        $sort=(int)(self::one("SELECT COALESCE(MAX(sort_order),0)+1 AS s FROM jns_checks_bank_accounts")['s']??1);
+        self::q("INSERT INTO jns_checks_bank_accounts (name,bank_name,account_type,account_last4,opening_balance_cents,opening_date,next_check_number,active,sort_order,date_added) VALUES ('".self::esc($name)."','".self::esc($d['bank_name']??'')."','".self::esc($type)."','".self::esc(substr(preg_replace('/\D/','',(string)($d['account_last4']??'')),-4))."',".self::cents($d['opening_balance']??'0').",'$open',".max(1,(int)($d['next_check_number']??1001)).",1,$sort,NOW())");
+        $id=(int)$db->Insert_ID(); self::audit('account_create','bank_account',$id,['name'=>$name,'account_type'=>$type,'opening_balance_cents'=>self::cents($d['opening_balance']??'0'),'opening_date'=>$open]);
+        return [$id,''];
+    }
+    public static function totalBalance(): int { $t=0; foreach(self::accounts() as $a) $t+=self::balance((int)$a['account_id']); return $t; }
+    /**
+     * Paired transfer between two Zen Books accounts: -amount out of source,
+     * +amount into destination, same source_ref. Net across accounts is $0,
+     * so a PayPal-to-bank transfer is never counted as new income twice.
+     * Idempotent on $token. Returns [source_ref,error].
+     */
+    public static function transfer(int $fromId,int $toId,string $date,int $cents,string $memo='',string $token=''): array {
+        if (!self::canMoney()) return ['','Not allowed for your admin profile.'];
+        if ($fromId<=0||$toId<=0||$fromId===$toId) return ['','Pick two different accounts for the transfer.'];
+        if ($cents<=0) return ['','Enter a transfer amount above $0.'];
+        if (!self::validDate($date)) return ['','Enter a valid transfer date (YYYY-MM-DD).'];
+        $from=self::account($fromId); $to=self::account($toId);
+        if (!$from||!$to||!(int)$from['active']||!(int)$to['active']) return ['','Pick active accounts for the transfer.'];
+        $token=preg_replace('/[^A-Za-z0-9_-]/','',$token); if ($token==='') $token=bin2hex(random_bytes(8));
+        $ref='transfer-'.$token;
+        if (self::one("SELECT entry_id FROM jns_checks_register_entries WHERE source_ref='".self::esc($ref)."'")) return [$ref,'']; // double-submit: already recorded once
+        $memo=trim($memo);
+        self::addRegisterEntry($fromId,$date,'transfer_out','Transfer to '.self::accountLabel($to),$memo,-$cents,$ref);
+        self::addRegisterEntry($toId,$date,'transfer_in','Transfer from '.self::accountLabel($from),$memo,$cents,$ref);
+        self::audit('account_transfer','bank_account',$fromId,['to_account_id'=>$toId,'amount_cents'=>$cents,'date'=>$date,'source_ref'=>$ref]);
+        return [$ref,''];
+    }
     /** Payee categories: 'vendor' = materials/supplies companies; 'contractor' = people/crews doing work for your business (paid via Bills/Pay Bills, 1099-tracked, never W-2 payroll). */
     public static function payeeType($d): string { $t=is_array($d)?($d['payee_type']??'vendor'):$d; return $t==='contractor' ? 'contractor' : 'vendor'; }
     public static function payeeTypeLabel($t): string { return self::payeeType($t)==='contractor' ? 'Contractor' : 'Vendor'; }
@@ -338,7 +379,8 @@ class JnsChecksManager
             $byVendor[(int)$b['vendor_id']][]=['bill'=>$b,'pay'=>$pay,'discount'=>$disc];
         }
         if (!$byVendor) return [[],'Select at least one bill to pay.'];
-        $acct=self::account($accountId); if (!$acct) return [[],'Pick a bank account.'];
+        $acct=self::account($accountId); if (!$acct) return [[],'Pick an account.'];
+        if ($method==='check' && self::accountType($acct)!=='bank') return [[],'Printed checks can only come from a bank account — '.self::accountLabel($acct).' is a '.self::accountTypeLabel($acct).' account. Pick Method: PayPal/ACH/Card/Other, or choose the bank account.'];
         $checkNo=$startCheck;
         // validate check numbers free
         if ($method==='check') {
@@ -463,15 +505,24 @@ class JnsChecksManager
         self::q("INSERT INTO jns_checks_register_entries (account_id,entry_date,type,payee_or_source,memo,amount_cents,source_ref,status,created_by_admin_id,date_added) VALUES ($accountId,'".self::esc($date)."','".self::esc($type)."','".self::esc($payee)."','".self::esc($memo)."',$signedCents,'".self::esc($sourceRef)."','uncleared',".self::currentAdmin()['id'].",NOW())");
         $id=(int)$db->Insert_ID(); self::audit('register_add','register_entry',$id,['type'=>$type,'amount_cents'=>$signedCents]); return $id;
     }
-    /** Suggested deposits from store/POS orders, grouped by day, not yet posted. */
-    public static function depositSuggestions(int $days=14): array {
+    /**
+     * Suggested deposits from store/POS orders, grouped by day, not yet posted.
+     * PayPal-paid orders suggest into a PayPal account only; every other
+     * account excludes PayPal orders. That keeps a PayPal sale from being
+     * counted once as a bank deposit and again when it transfers from PayPal.
+     */
+    public static function depositSuggestions(int $days=14, int $accountId=0): array {
         $since=(new DateTime(self::today()))->modify('-'.$days.' days')->format('Y-m-d');
+        $acct=$accountId?self::account($accountId):null;
+        $isPaypal=$acct && self::accountType($acct)==='paypal';
+        $paypalSql="(LOWER(COALESCE(payment_module_code,'')) LIKE 'paypal%' OR LOWER(COALESCE(payment_method,'')) LIKE '%paypal%')";
+        $payFilter=$isPaypal ? $paypalSql : 'NOT '.$paypalSql;
         try {
-            $rows=self::rows("SELECT DATE(date_purchased) AS d, COUNT(*) AS n, COALESCE(SUM(order_total),0) AS total FROM orders WHERE date_purchased>='$since 00:00:00' AND ".self::excludedStatusSql('orders_status')." GROUP BY DATE(date_purchased) ORDER BY d DESC");
+            $rows=self::rows("SELECT DATE(date_purchased) AS d, COUNT(*) AS n, COALESCE(SUM(order_total),0) AS total FROM orders WHERE date_purchased>='$since 00:00:00' AND ".self::excludedStatusSql('orders_status')." AND $payFilter GROUP BY DATE(date_purchased) ORDER BY d DESC");
         } catch (Exception $e) { return []; }
         $out=[];
         foreach($rows as $r){
-            $ref='orders-'.$r['d'];
+            $ref=($isPaypal?'orders-paypal-':'orders-').$r['d'];
             if (self::one("SELECT entry_id FROM jns_checks_register_entries WHERE source_ref='".self::esc($ref)."' AND status<>'void'")) continue;
             $out[]=['date'=>$r['d'],'orders'=>(int)$r['n'],'cents'=>(int)round(((float)$r['total'])*100),'ref'=>$ref];
         }

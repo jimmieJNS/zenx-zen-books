@@ -160,11 +160,20 @@ if ($_SERVER['REQUEST_METHOD']==='POST') {
     } elseif ($action==='register_add') {
         if (!JnsChecksManager::canMoney()) { $err='Not allowed for your admin profile.'; $view='register'; }
         else { $type=(string)$_POST['type']; $amt=JnsChecksManager::cents($_POST['amount']);
-        if (in_array($type,['fee','withdrawal','tax_transfer','tax_payment'],true)) $amt=-abs($amt); else $amt=abs($amt);
+        if (in_array($type,['fee','withdrawal','tax_transfer','tax_payment','transfer_out'],true)) $amt=-abs($amt); else $amt=abs($amt);
         JnsChecksManager::addRegisterEntry((int)$_POST['account_id'],(string)($_POST['entry_date']?:JnsChecksManager::today()),$type,(string)($_POST['payee']??''),(string)($_POST['memo']??''),$amt);
         $msg='Register entry added.'; $view='register'; }
+    } elseif ($action==='account_transfer') {
+        [$ref,$err]=JnsChecksManager::transfer((int)($_POST['from_account_id']??0),(int)($_POST['to_account_id']??0),(string)($_POST['entry_date']?:JnsChecksManager::today()),JnsChecksManager::cents($_POST['amount']??'0'),(string)($_POST['memo']??''),(string)($_POST['transfer_token']??''));
+        if (!$err) $msg='Transfer recorded in both registers (out of one, into the other — not new income).';
+        $_POST['account_id']=(int)($_POST['to_account_id']??0); $view='register';
+    } elseif ($action==='add_account') {
+        [$newAcctId,$err]=JnsChecksManager::addAccount($_POST);
+        if (!$err) { $msg='Account added. Set its opening balance/date to today\'s real balance so past money is not counted twice.'; $_POST['account_id']=$newAcctId; }
+        $view='settings';
     } elseif ($action==='confirm_deposit') {
         if (!JnsChecksManager::canMoney()) $err='Not allowed for your admin profile.';
+        elseif (JnsChecksManager::dbOne("SELECT entry_id FROM jns_checks_register_entries WHERE source_ref='".JnsChecksManager::esc((string)$_POST['ref'])."' AND status<>'void'")) $err='That suggested deposit was already posted — not posted twice.';
         else JnsChecksManager::addRegisterEntry((int)$_POST['account_id'],(string)$_POST['entry_date'],'deposit','Store/POS sales','Suggested deposit confirmed',JnsChecksManager::cents($_POST['amount']),(string)$_POST['ref']);
         if (!$err) $msg='Deposit posted to register.'; $view='register';
     } elseif ($action==='recon_begin') {
@@ -299,7 +308,7 @@ if ($_SERVER['REQUEST_METHOD']==='POST') {
             }
             // account alignment / next check / opening
             $aid=(int)$_POST['account_id'];
-            JnsChecksManager::dbQ("UPDATE jns_checks_bank_accounts SET align_x=".(int)$_POST['align_x'].", align_y=".(int)$_POST['align_y'].", next_check_number=".max(1,(int)$_POST['next_check_number']).", opening_balance_cents=".JnsChecksManager::cents($_POST['opening_balance']).", account_last4='".JnsChecksManager::esc(substr(preg_replace('/\D/','',(string)$_POST['account_last4']),-4))."' WHERE account_id=$aid");
+            JnsChecksManager::dbQ("UPDATE jns_checks_bank_accounts SET name='".JnsChecksManager::esc(trim((string)($_POST['account_name']??''))?:'Operating')."', bank_name='".JnsChecksManager::esc($_POST['bank_name']??'')."', account_type='".JnsChecksManager::esc(JnsChecksManager::accountType((string)($_POST['account_type']??'bank')))."', opening_date='".(JnsChecksManager::validDate($_POST['opening_date']??'')?$_POST['opening_date']:JnsChecksManager::today())."', align_x=".(int)$_POST['align_x'].", align_y=".(int)$_POST['align_y'].", next_check_number=".max(1,(int)$_POST['next_check_number']).", opening_balance_cents=".JnsChecksManager::cents($_POST['opening_balance']).", account_last4='".JnsChecksManager::esc(substr(preg_replace('/\D/','',(string)$_POST['account_last4']),-4))."' WHERE account_id=$aid");
             // check style + per-style alignment + retention + tax settings
             JnsChecksManager::setZbSetting('check_style',JnsChecksPdf::validStyle($_POST['check_style']??null));
             foreach(array_keys(JnsChecksPdf::styles()) as $st){
@@ -353,7 +362,7 @@ $tabOn=in_array($view,['statement'],true)?'reconcile':(in_array($view,['payroll_
 <div style="display:flex;gap:14px;flex-wrap:wrap;align-items:flex-start">
 <div style="flex:1;min-width:320px">
 <?php foreach($accounts as $a): $bs=JnsChecksRecon::bankSummary((int)$a['account_id']); ?>
-<div class="zb-card"><h3>Bank — <?php echo zb_e($a['name']); ?> (<?php echo zb_e($a['bank_name']); ?><?php echo $a['account_last4']?' …'.zb_e($a['account_last4']):''; ?>)</h3>
+<div class="zb-card"><h3><?php echo zb_e(JnsChecksManager::accountTypeLabel($a)); ?> — <?php echo zb_e(JnsChecksManager::accountLabel($a)); ?><?php echo $a['account_last4']?' …'.zb_e($a['account_last4']):''; ?></h3>
 <table>
 <tr><td>Cleared balance (opening + cleared)</td><td class="r"><?php echo JnsChecksManager::money($bs['cleared_balance_cents']); ?></td></tr>
 <tr><td>Less outstanding checks (<?php echo $bs['outstanding_checks_n']; ?>)</td><td class="r">−<?php echo JnsChecksManager::money($bs['outstanding_checks_cents']); ?></td></tr>
@@ -361,9 +370,10 @@ $tabOn=in_array($view,['statement'],true)?'reconcile':(in_array($view,['payroll_
 <tr><td>Plus deposits in transit</td><td class="r">+<?php echo JnsChecksManager::money($bs['deposits_in_transit_cents']); ?></td></tr>
 <tr><td><strong>Available to spend (= register balance)</strong></td><td class="r"><span class="zb-big"><?php echo JnsChecksManager::money($bs['available_cents']); ?></span></td></tr>
 </table>
-<small>Next check #<?php echo (int)$a['next_check_number']; ?> · <a href="<?php echo zb_url('register','account_id='.(int)$a['account_id']); ?>">Register</a> ·
+<small><?php if (JnsChecksManager::accountType($a)==='bank'): ?>Next check #<?php echo (int)$a['next_check_number']; ?> · <?php endif; ?><a href="<?php echo zb_url('register','account_id='.(int)$a['account_id']); ?>">Register</a> ·
 <a href="<?php echo zb_url('reconcile','account_id='.(int)$a['account_id']); ?>">Reconcile</a></small></div>
 <?php endforeach; ?>
+<?php if (count($accounts)>1): ?><div class="zb-card"><h3>All accounts total</h3><div class="zb-big"><?php echo JnsChecksManager::money(JnsChecksManager::totalBalance()); ?></div><small>Transfers between accounts net to $0 in this total.</small></div><?php endif; ?>
 </div>
 <div style="flex:1;min-width:320px">
 <div class="zb-card"><h3>Store profit — <?php echo zb_e($sp['label']); ?></h3>
@@ -472,11 +482,11 @@ Memo <input name="memo" size="30"> Category <input name="category" placeholder="
 <?php elseif ($view==='pay'): $open=JnsChecksManager::openBills(); $runToken=bin2hex(random_bytes(8)); ?>
 <div class="zb-card"><h2>Pay bills — one check per vendor</h2>
 <form method="post"><?php echo $tokenField; ?><input type="hidden" name="run_token" value="<?php echo $runToken; ?>">
-<p>Bank account <select name="account_id"><?php foreach($accounts as $a): ?><option value="<?php echo (int)$a['account_id']; ?>"><?php echo zb_e($a['name'].' — '.$a['bank_name']); ?></option><?php endforeach; ?></select>
+<p>Pay from account <select name="account_id"><?php foreach($accounts as $a): ?><option value="<?php echo (int)$a['account_id']; ?>"><?php echo zb_e(JnsChecksManager::accountLabel($a).' ('.JnsChecksManager::accountTypeLabel($a).')'); ?></option><?php endforeach; ?></select>
 Check date <input type="date" name="payment_date" value="<?php echo JnsChecksManager::today(); ?>">
 Starting check # <input name="start_check" value="<?php echo (int)($accounts[0]['next_check_number']??1001); ?>" size="8">
 Check style <select name="check_style"><?php foreach(JnsChecksPdf::styles() as $sk=>$sl): ?><option value="<?php echo $sk; ?>" <?php echo JnsChecksPdf::defaultStyle()===$sk?'selected':''; ?>><?php echo zb_e($sl); ?></option><?php endforeach; ?></select>
-Method <select name="method" id="zb-method"><option value="check">Check (print)</option><option value="ach">ACH</option><option value="card">Card</option><option value="cash">Cash</option><option value="other">Other</option></select></p>
+Method <select name="method" id="zb-method"><option value="check">Check (print)</option><option value="paypal">PayPal</option><option value="ach">ACH</option><option value="card">Card</option><option value="cash">Cash</option><option value="other">Other</option></select></p>
 <?php $seenV=[]; foreach($open as $b){ $vid=(int)$b['vendor_id']; if(isset($seenV[$vid])) continue; $seenV[$vid]=1; $warn=JnsChecksManager::creditWarning(['vendor_id'=>$vid,'name'=>$b['vendor_name'],'credit_limit_cents'=>$b['credit_limit_cents']??0]); if($warn) echo '<p style="background:#ffe9e9;padding:8px"><strong>'.zb_e($warn).'</strong></p>'; } ?>
 <table><tr><th>Vendor</th><th>Invoice</th><th>Due</th><th class="r">Balance</th><th>Pay in full</th><th>Pay $</th><th>Discount $</th></tr>
 <?php foreach($open as $b): ?><tr><td><?php echo zb_e($b['vendor_name']); ?></td><td><?php echo zb_e($b['invoice_number']); ?></td><td><?php echo zb_e($b['due_date']); ?><br><small><strong><?php echo zb_e(JnsChecksManager::dueLabel($b['due_date'])); ?></strong></small></td>
@@ -506,17 +516,31 @@ Check style <select name="style"><?php foreach(JnsChecksPdf::styles() as $sk=>$s
 
 <?php elseif ($view==='register'): ?>
 <div class="zb-card"><form method="get"><input type="hidden" name="cmd" value="jns_checks"><input type="hidden" name="view" value="register">
-Account <select name="account_id"><?php foreach($accounts as $a): ?><option value="<?php echo (int)$a['account_id']; ?>" <?php echo $accountId===(int)$a['account_id']?'selected':''; ?>><?php echo zb_e($a['name'].' — '.$a['bank_name']); ?></option><?php endforeach; ?></select>
-<button>Show</button> Balance: <strong><?php echo JnsChecksManager::money(JnsChecksManager::balance($accountId)); ?></strong></form></div>
+<label>Account <select name="account_id" onchange="this.form.submit()"><?php foreach($accounts as $a): ?><option value="<?php echo (int)$a['account_id']; ?>" <?php echo $accountId===(int)$a['account_id']?'selected':''; ?>><?php echo zb_e(JnsChecksManager::accountLabel($a).' ('.JnsChecksManager::accountTypeLabel($a).')'); ?> — <?php echo JnsChecksManager::money(JnsChecksManager::balance((int)$a['account_id'])); ?></option><?php endforeach; ?></select></label>
+<button>Show account</button> Balance: <strong><?php echo JnsChecksManager::money(JnsChecksManager::balance($accountId)); ?></strong>
+<?php if (count($accounts)>1): ?> · All accounts: <strong><?php echo JnsChecksManager::money(JnsChecksManager::totalBalance()); ?></strong><?php endif; ?>
+<br><small>Pick an account above and its register shows right away. Transfers between accounts net to $0 — they are not new income.</small></form></div>
 
-<?php $sug=JnsChecksManager::depositSuggestions(); if($sug): ?>
+<?php if (count($accounts)>1 && JnsChecksManager::canMoney()): ?>
+<div class="zb-card"><h3>Transfer between accounts</h3>
+<form method="post"><?php echo $tokenField; ?><input type="hidden" name="zb_action" value="account_transfer">
+<input type="hidden" name="transfer_token" value="<?php echo bin2hex(random_bytes(8)); ?>">
+Date <input type="date" name="entry_date" value="<?php echo JnsChecksManager::today(); ?>">
+From <select name="from_account_id"><?php foreach($accounts as $a): ?><option value="<?php echo (int)$a['account_id']; ?>" <?php echo JnsChecksManager::accountType($a)==='paypal'?'selected':''; ?>><?php echo zb_e(JnsChecksManager::accountLabel($a)); ?> — <?php echo JnsChecksManager::money(JnsChecksManager::balance((int)$a['account_id'])); ?></option><?php endforeach; ?></select>
+To <select name="to_account_id"><?php foreach($accounts as $a): ?><option value="<?php echo (int)$a['account_id']; ?>" <?php echo $accountId===(int)$a['account_id'] && JnsChecksManager::accountType($a)!=='paypal'?'selected':''; ?>><?php echo zb_e(JnsChecksManager::accountLabel($a)); ?> — <?php echo JnsChecksManager::money(JnsChecksManager::balance((int)$a['account_id'])); ?></option><?php endforeach; ?></select>
+Amount $ <input name="amount" required size="10"> Memo <input name="memo" placeholder="PayPal weekly transfer">
+<button>Record transfer</button></form>
+<small>Use this when PayPal money moves to the bank: it comes out of PayPal and into the bank in one step. Do not also add it as a bank deposit, or it counts twice.</small></div>
+<?php endif; ?>
+
+<?php $sug=JnsChecksManager::depositSuggestions(14,$accountId); if($sug): ?>
 <div class="zb-card"><h3>Suggested deposits from store/POS sales — confirm before posting</h3>
 <table><tr><th>Date</th><th>Orders</th><th class="r">Sales total</th><th>Deposit $</th><th></th></tr>
 <?php foreach($sug as $s): ?><tr><td><?php echo zb_e($s['date']); ?></td><td><?php echo $s['orders']; ?></td><td class="r"><?php echo JnsChecksManager::money($s['cents']); ?></td>
 <td><form method="post" style="display:inline"><?php echo $tokenField; ?><input type="hidden" name="zb_action" value="confirm_deposit">
 <input type="hidden" name="account_id" value="<?php echo $accountId; ?>"><input type="hidden" name="entry_date" value="<?php echo zb_e($s['date']); ?>"><input type="hidden" name="ref" value="<?php echo zb_e($s['ref']); ?>">
 <input name="amount" value="<?php echo number_format($s['cents']/100,2,'.',''); ?>" size="10"> <button>Confirm deposit</button></form></td><td></td></tr><?php endforeach; ?>
-</table><small>Adjust the amount to the actual bank deposit (card fees, cash float) before confirming. Nothing posts until you confirm.</small></div><?php endif; ?>
+</table><small>Adjust the amount to the actual deposit (card/PayPal fees, cash float) before confirming. PayPal-paid orders only suggest into the PayPal account, and bank suggestions exclude PayPal orders, so the same sale is not counted twice. Nothing posts until you confirm.</small></div><?php endif; ?>
 
 <div class="zb-card"><h3>Add deposit / fee / withdrawal / tax</h3>
 <form method="post"><?php echo $tokenField; ?><input type="hidden" name="zb_action" value="register_add"><input type="hidden" name="account_id" value="<?php echo $accountId; ?>">
@@ -547,8 +571,8 @@ Payee/source <input name="payee"> Amount $ <input name="amount" required size="1
 <?php if (!JnsChecksManager::canMoney()): ?><div class="zb-card">Reconciliation is restricted to allowed admin profiles.</div>
 <?php else: $recon=JnsChecksRecon::inProgress($accountId); $out=JnsChecksRecon::outstanding($accountId); ?>
 <div class="zb-card"><form method="get"><input type="hidden" name="cmd" value="jns_checks"><input type="hidden" name="view" value="reconcile">
-Account <select name="account_id"><?php foreach($accounts as $a): ?><option value="<?php echo (int)$a['account_id']; ?>" <?php echo $accountId===(int)$a['account_id']?'selected':''; ?>><?php echo zb_e($a['name'].' — '.$a['bank_name']); ?></option><?php endforeach; ?></select>
-<button>Show</button></form></div>
+<label>Account <select name="account_id" onchange="this.form.submit()"><?php foreach($accounts as $a): ?><option value="<?php echo (int)$a['account_id']; ?>" <?php echo $accountId===(int)$a['account_id']?'selected':''; ?>><?php echo zb_e(JnsChecksManager::accountLabel($a).' ('.JnsChecksManager::accountTypeLabel($a).')'); ?> — <?php echo JnsChecksManager::money(JnsChecksManager::balance((int)$a['account_id'])); ?></option><?php endforeach; ?></select></label>
+<button>Show account</button> Balance: <strong><?php echo JnsChecksManager::money(JnsChecksManager::balance($accountId)); ?></strong></form></div>
 
 <?php if (!$recon): ?>
 <div class="zb-card"><h2>Begin reconciliation</h2>
@@ -912,7 +936,7 @@ Start <input type="date" name="start_date"> Stop <input type="date" name="stop_d
 
 <div class="zb-card"><h3>Pay runs</h3>
 <form method="post"><?php echo $tokenField; ?><input type="hidden" name="zb_action" value="run_create">
-Account <select name="account_id"><?php foreach($accounts as $a): ?><option value="<?php echo (int)$a['account_id']; ?>"><?php echo zb_e($a['name'].' — '.$a['bank_name']); ?></option><?php endforeach; ?></select>
+Account <select name="account_id"><?php foreach($accounts as $a): ?><option value="<?php echo (int)$a['account_id']; ?>"><?php echo zb_e(JnsChecksManager::accountLabel($a).' ('.JnsChecksManager::accountTypeLabel($a).')'); ?></option><?php endforeach; ?></select>
 Period start <input type="date" name="period_start" required> Period end <input type="date" name="period_end" required>
 Pay date <input type="date" name="pay_date" required value="<?php echo JnsChecksManager::today(); ?>">
 Frequency <select name="frequency"><?php foreach(['weekly','biweekly','semimonthly','monthly'] as $fr): ?><option value="<?php echo $fr; ?>"><?php echo $fr; ?></option><?php endforeach; ?></select>
@@ -1009,6 +1033,17 @@ Check style <select name="style"><?php foreach(JnsChecksPdf::styles() as $sk=>$s
 <?php endif; ?>
 
 <?php elseif ($view==='settings'): $a=JnsChecksManager::account($accountId)?:$accounts[0]; ?>
+<div class="zb-card"><h2>Accounts</h2>
+<form method="get"><input type="hidden" name="cmd" value="jns_checks"><input type="hidden" name="view" value="settings">
+<label>Account <select name="account_id" onchange="this.form.submit()"><?php foreach($accounts as $aa): ?><option value="<?php echo (int)$aa['account_id']; ?>" <?php echo (int)$a['account_id']===(int)$aa['account_id']?'selected':''; ?>><?php echo zb_e(JnsChecksManager::accountLabel($aa).' ('.JnsChecksManager::accountTypeLabel($aa).')'); ?> — <?php echo JnsChecksManager::money(JnsChecksManager::balance((int)$aa['account_id'])); ?></option><?php endforeach; ?></select></label>
+<button>Show account</button></form>
+<form method="post" style="margin-top:10px"><?php echo $tokenField; ?><input type="hidden" name="zb_action" value="add_account">
+<strong>Add account:</strong> Name <input name="name" placeholder="PayPal" required size="14">
+Institution <input name="bank_name" placeholder="PayPal" size="14">
+Type <select name="account_type"><option value="paypal">PayPal</option><option value="bank">Bank</option><option value="cash">Cash</option><option value="other">Other</option></select>
+Opening balance $ <input name="opening_balance" value="0.00" size="9">
+Opening date <input type="date" name="opening_date" value="<?php echo JnsChecksManager::today(); ?>">
+<button>Add account</button><br><small>Opening balance = what is really in that account on the opening date. Money already recorded in another account (for example past PayPal transfers already deposited to the bank) must not be put in again.</small></form></div>
 <div class="zb-card"><h2>Settings</h2>
 <form method="post" enctype="multipart/form-data"><?php echo $tokenField; ?><input type="hidden" name="zb_action" value="save_settings">
 <input type="hidden" name="account_id" value="<?php echo (int)$a['account_id']; ?>">
@@ -1018,9 +1053,13 @@ Check style <select name="style"><?php foreach(JnsChecksPdf::styles() as $sk=>$s
 Excluded order status ids <input name="excluded_order_status_ids" value="<?php echo zb_e(JnsChecksManager::zbSetting('excluded_order_status_ids','')); ?>" size="16"> <small>blank = auto-detect cancelled/refunded/quote by status name</small></p>
 <p><label><input type="checkbox" name="signature_enabled" value="1" <?php echo JnsChecksManager::setting('JNS_CHECKS_SIGNATURE_ENABLED','0')==='1'?'checked':''; ?>> Print signature image on checks</label>
 Signature image <input type="file" name="signature_file" accept=".png,.jpg,.jpeg"> <small>Off = hand-sign (default)</small></p>
-<p>Bank account: <?php echo zb_e($a['name'].' — '.$a['bank_name']); ?> · Last 4 <input name="account_last4" value="<?php echo zb_e($a['account_last4']); ?>" size="5">
-Opening balance $ <input name="opening_balance" value="<?php echo number_format(((int)$a['opening_balance_cents'])/100,2,'.',''); ?>" size="10">
-Next check # <input name="next_check_number" value="<?php echo (int)$a['next_check_number']; ?>" size="8"></p>
+<p>Account name <input name="account_name" value="<?php echo zb_e($a['name']); ?>" size="16">
+Institution <input name="bank_name" value="<?php echo zb_e($a['bank_name']); ?>" size="16">
+Type <select name="account_type"><?php foreach(['bank'=>'Bank','paypal'=>'PayPal','cash'=>'Cash','other'=>'Other'] as $tk=>$tl): ?><option value="<?php echo $tk; ?>" <?php echo JnsChecksManager::accountType($a)===$tk?'selected':''; ?>><?php echo $tl; ?></option><?php endforeach; ?></select>
+Last 4 <input name="account_last4" value="<?php echo zb_e($a['account_last4']); ?>" size="5"></p>
+<p>Opening balance $ <input name="opening_balance" value="<?php echo number_format(((int)$a['opening_balance_cents'])/100,2,'.',''); ?>" size="10">
+Opening date <input type="date" name="opening_date" value="<?php echo zb_e($a['opening_date']?:JnsChecksManager::today()); ?>">
+Next check # <input name="next_check_number" value="<?php echo (int)$a['next_check_number']; ?>" size="8"> <small>(bank accounts only)</small></p>
 <p>Print alignment offsets (hundredths of an inch): X <input name="align_x" value="<?php echo (int)$a['align_x']; ?>" size="5"> Y <input name="align_y" value="<?php echo (int)$a['align_y']; ?>" size="5">
 <a target="_blank" href="<?php echo zb_url('align_pdf','account_id='.(int)$a['account_id']); ?>">Print alignment test</a></p>
 <h3>Check style</h3>

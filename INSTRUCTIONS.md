@@ -215,3 +215,22 @@ are uploaded by you and parsed locally; exports (CSV, QuickBooks IIF/CSV,
 Xero, Sage, OFX/QFX) are files you download. PDFs are generated locally
 with the bundled FPDF library. Never enter bank login credentials into
 this plugin — it never asks for them.
+
+## Multiple accounts (bank, PayPal, cash)
+
+Settings > Accounts: add an account (Bank / PayPal / Cash / Other) with its
+real opening balance on the opening date, and use **Show account** to pick
+which account you are editing. The Register and Reconcile account pickers
+show each account's balance and switch as soon as you pick one.
+
+Money moving between your own accounts (for example PayPal to the bank) is
+recorded once with **Register > Transfer between accounts**: it comes out of
+the source account and into the destination account, netting to $0 across
+accounts. Do not also add it as a deposit in the destination account, or it
+counts twice. Past transfers already recorded as bank deposits stay as they
+are — start the new account at today's real balance so old money is not
+counted again.
+
+Suggested deposits are account-aware: PayPal-paid orders only suggest into a
+PayPal account, and bank suggestions exclude PayPal orders. Printed checks
+can only come from a bank account; pay bills from PayPal with Method: PayPal.
