@@ -87,7 +87,7 @@ class JnsChecksManager
           ['jns_checks_vendors','payee_type',"VARCHAR(20) NOT NULL DEFAULT 'vendor'"],
         ];
         foreach ($adds as [$tbl,$col,$def]) {
-            $exists = self::one("SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='$tbl' AND COLUMN_NAME='$col'");
+            $exists = self::one("SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='" . self::esc(self::tableName($tbl)) . "' AND COLUMN_NAME='$col'");
             if (!$exists) self::q("ALTER TABLE $tbl ADD COLUMN $col $def");
         }
         // settings seeds (tax figures are ESTIMATES - verify with your accountant / IRS Pub 15-T)
@@ -105,9 +105,8 @@ class JnsChecksManager
             'head'=>[[1700000,1000],[6485000,1200],[10335000,2200],[19730000,2400],[25050000,3200],[62635000,3500],[null,3700]],
           ]),
         ];
-        $existingInstall = self::tableExists('jns_checks_bank_accounts') && self::one("SELECT account_id FROM jns_checks_bank_accounts LIMIT 1");
-        $seeds['timezone'] = $existingInstall ? 'America/New_York' : (date_default_timezone_get() ?: 'UTC');
-        $seeds['service_model_prefix'] = $existingInstall ? 'INST' : '';
+        $seeds['timezone'] = date_default_timezone_get() ?: 'UTC';
+        $seeds['service_model_prefix'] = '';
         $seeds['excluded_order_status_ids'] = '';
         $seeds['tax_year_note'] = 'Seeded federal figures are 2025 estimates; verify for the current tax year.';
         foreach ($seeds as $k=>$v) self::q("INSERT IGNORE INTO jns_checks_settings (setting_key, setting_value) VALUES ('".self::esc($k)."','".self::esc($v)."')");
