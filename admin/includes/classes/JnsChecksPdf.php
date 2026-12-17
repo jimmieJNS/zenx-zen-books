@@ -50,7 +50,7 @@ class JnsChecksPdf
         if (JnsChecksManager::setting('JNS_CHECKS_SIGNATURE_ENABLED','0')!=='1') return '';
         $f=JnsChecksManager::setting('JNS_CHECKS_SIGNATURE_FILE','');
         $p=$f?JnsChecksManager::privateDir('signature').'/'.basename($f):'';
-        return ($p && is_file($p))?$p:'';
+        return ($p && is_file($p) && JnsChecksManager::validSignatureImage($p)) ? $p : '';
     }
     /** Draw one check face with its top edge at $top (inches). $w = check width. */
     private static function drawCheck($pdf, float $top, float $ox, float $oy, string $payee, int $amt, string $date, string $memo, array $addrLines, string $sigPath, float $w=8.5): void
@@ -64,7 +64,7 @@ class JnsChecksPdf
         $pdf->SetFont('Helvetica','',10);
         $pdf->SetXY(0.7*$scale+$ox, $top+1.62+$oy); $pdf->Cell(6.6*$scale,0.3,JnsChecksManager::amountInWords($amt).' DOLLARS');
         $pdf->SetXY(0.7*$scale+$ox, $top+2.75+$oy); $pdf->Cell(3.8*$scale,0.25,$memo);
-        if ($sigPath) $pdf->Image($sigPath, ($w-2.9)+$ox, $top+2.45+$oy, 2.2, 0.55);
+        if ($sigPath) { try { $pdf->Image($sigPath, ($w-2.9)+$ox, $top+2.45+$oy, 2.2, 0.55); } catch (Throwable $e) { /* damaged signature: print without it */ } }
         $pdf->SetFont('Helvetica','',10);
         $y=$top+2.0+$oy;
         foreach($addrLines as $line){ $pdf->SetXY(1.1*$scale+$ox,$y); $pdf->Cell(3.5,0.22,$line); $y+=0.22; }

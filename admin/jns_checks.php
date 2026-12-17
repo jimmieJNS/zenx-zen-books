@@ -108,7 +108,7 @@ if ($_SERVER['REQUEST_METHOD']==='POST') {
             if (trim((string)$amt)==='') continue;
             $items[(int)$billId]=['pay'=>JnsChecksManager::cents($amt),'discount'=>JnsChecksManager::cents($_POST['discount'][$billId]??'0')];
         }
-        $pdate=preg_match('/^\d{4}-\d{2}-\d{2}$/',(string)($_POST['payment_date']??'')) ? (string)$_POST['payment_date'] : JnsChecksManager::today();
+        $pdate=JnsChecksManager::validDate($_POST['payment_date']??'') ? (string)$_POST['payment_date'] : JnsChecksManager::today();
         [$payments,$err]=JnsChecksManager::previewPayments((int)$_POST['account_id'],$pdate,$items,(string)($_POST['method']??'check'));
         if ($err) zb_preview_error($err);
         JnsChecksManager::audit('check_preview','payment',0,['vendors'=>array_map(fn($p)=>['vendor_id'=>(int)$p['vendor_id'],'amount_cents'=>(int)$p['amount_cents']],$payments),'style'=>JnsChecksPdf::validStyle($_POST['check_style']??null)]);
@@ -130,6 +130,12 @@ if ($_SERVER['REQUEST_METHOD']==='POST') {
     } elseif ($action==='edit_vendor') {
         if (trim((string)($_POST['name']??''))==='') $err='Name required.';
         else { JnsChecksManager::updateVendor((int)$_POST['vendor_id'],$_POST); $msg=JnsChecksManager::payeeTypeLabel($_POST).' saved.'; }
+        $view='vendors';
+    } elseif ($action==='remove_vendor') {
+        [$msg,$err]=JnsChecksManager::removeVendor((int)$_POST['vendor_id']);
+        $view='vendors';
+    } elseif ($action==='reactivate_vendor') {
+        [$msg,$err]=JnsChecksManager::reactivateVendor((int)$_POST['vendor_id']);
         $view='vendors';
     } elseif ($action==='add_bill') {
         [$billId,$err]=JnsChecksManager::addBill($_POST);
@@ -299,12 +305,20 @@ if ($_SERVER['REQUEST_METHOD']==='POST') {
             JnsChecksManager::setSetting('JNS_CHECKS_SIGNATURE_ENABLED',!empty($_POST['signature_enabled'])?'1':'0');
             if (!empty($_FILES['signature_file']['name'])) {
                 $ext=strtolower(pathinfo($_FILES['signature_file']['name'],PATHINFO_EXTENSION));
+                $tmp=(string)($_FILES['signature_file']['tmp_name']??'');
+                $info=($tmp!=='' && is_uploaded_file($tmp)) ? @getimagesize($tmp) : false;
+                $typeOk=$info!==false && (($ext==='png' && $info[2]===IMAGETYPE_PNG) || (in_array($ext,['jpg','jpeg'],true) && $info[2]===IMAGETYPE_JPEG)) && JnsChecksManager::validSignatureImage($tmp);
                 if (($perr=JnsChecksManager::privateDirError())!=='') $err=$perr;
-                elseif (in_array($ext,['png','jpg','jpeg'],true) && is_uploaded_file($_FILES['signature_file']['tmp_name'])) {
+                elseif (!in_array($ext,['png','jpg','jpeg'],true)) $err='Signature must be PNG or JPG.';
+                elseif (!$typeOk) $err='That signature image is damaged or is not really a PNG/JPG — it was not saved. Upload a good image.';
+                else {
                     $stored=bin2hex(random_bytes(12)).'.'.$ext;
-                    move_uploaded_file($_FILES['signature_file']['tmp_name'],JnsChecksManager::privateDir('signature').'/'.$stored);
-                    JnsChecksManager::setSetting('JNS_CHECKS_SIGNATURE_FILE',$stored);
-                } else $err='Signature must be PNG or JPG.';
+                    $oldSig=JnsChecksManager::setting('JNS_CHECKS_SIGNATURE_FILE','');
+                    if (move_uploaded_file($tmp,JnsChecksManager::privateDir('signature').'/'.$stored)) {
+                        JnsChecksManager::setSetting('JNS_CHECKS_SIGNATURE_FILE',$stored);
+                        if ($oldSig && basename($oldSig)!==$stored) @unlink(JnsChecksManager::privateDir('signature').'/'.basename($oldSig));
+                    } else $err='Signature image could not be saved.';
+                }
             }
             // account alignment / next check / opening
             $aid=(int)$_POST['account_id'];
@@ -446,7 +460,8 @@ function zb_terms_select($cur=30){ $cur=(int)$cur; $opts=[0=>'COD',15=>'Net 15',
 <p>Phone <input name="phone"> Email <input name="email"> Terms <?php echo zb_terms_select(30); ?> Credit limit $ <input name="credit_limit" size="10" placeholder="0 = none set"> Category <input name="default_category">
 <label><input type="checkbox" name="is_1099" value="1"> 1099 vendor</label></p>
 <button type="submit">Add Vendor / Contractor</button></form></div>
-<div class="zb-card"><table><tr><th>Name</th><th>Type</th><th>Account #</th><th>Terms</th><th class="r">Credit limit</th><th class="r">Open balance</th><th class="r">Credit left</th><th></th></tr>
+<div class="zb-card"><p><small>Cleaning up the list: <strong>Remove</strong> takes a vendor/contractor off every pick list. One with bill/payment history is deactivated (history and 1099 totals kept, can be reactivated below); one with no history is deleted. A vendor with open bills cannot be removed until those bills are paid or voided.</small></p>
+<table><tr><th>Name</th><th>Type</th><th>Account #</th><th>Terms</th><th class="r">Credit limit</th><th class="r">Open balance</th><th class="r">Credit left</th><th></th></tr>
 <?php foreach(JnsChecksManager::vendors() as $v): $lim=(int)($v['credit_limit_cents']??0); $open=(int)$v['open_cents']; $warn=JnsChecksManager::creditWarning($v,$open); ?>
 <tr<?php echo $lim>0 && $open>$lim?' style="background:#ffe9e9"':''; ?>><td><?php echo zb_e($v['name']); ?><?php echo $warn?'<br><small><strong>'.zb_e($warn).'</strong></small>':''; ?></td><td><?php echo JnsChecksManager::payeeTypeLabel($v['payee_type']??'vendor'); ?><?php echo !empty($v['is_1099'])?' (1099)':''; ?></td><td><?php echo zb_e($v['account_number']); ?></td><td><?php echo JnsChecksManager::termsLabel($v['default_terms_days']); ?></td>
 <td class="r"><?php echo $lim>0?JnsChecksManager::money($lim):'—'; ?></td><td class="r"><?php echo JnsChecksManager::money($open); ?></td>
@@ -459,8 +474,27 @@ function zb_terms_select($cur=30){ $cur=(int)$cur; $opts=[0=>'COD',15=>'Net 15',
 Terms <?php echo zb_terms_select($v['default_terms_days']); ?> Credit limit $ <input name="credit_limit" size="10" value="<?php echo $lim>0?number_format($lim/100,2,'.',''):''; ?>" placeholder="0 = none set">
 Category <input name="default_category" value="<?php echo zb_e($v['default_category']); ?>">
 <label><input type="checkbox" name="is_1099" value="1" <?php echo !empty($v['is_1099'])?'checked':''; ?>> 1099</label></p>
-<button type="submit">Save</button></form></details></td></tr><?php endforeach; ?>
-</table></div>
+<button type="submit">Save</button></form></details>
+<?php $zbHist=((int)($v['bills_n']??0)+(int)($v['payments_n']??0))>0; $zbConfirm=$open!==0
+  ? 'Remove '.($v['name']??'').'? It still has an open balance of '.JnsChecksManager::money($open).' — removal will be blocked until those bills are paid or voided.'
+  : ($zbHist
+    ? 'Remove '.($v['name']??'').' from the list? It has bill/payment history, so it will be deactivated (hidden from pick lists) and its history kept. You can reactivate it below.'
+    : 'Delete '.($v['name']??'').'? It has no bills or payments, so it will be deleted permanently.'); ?>
+<form method="post" style="display:inline" onsubmit="return confirm(<?php echo htmlspecialchars(json_encode($zbConfirm),ENT_QUOTES,'UTF-8'); ?>)"><?php echo $tokenField; ?><input type="hidden" name="zb_action" value="remove_vendor"><input type="hidden" name="vendor_id" value="<?php echo (int)$v['vendor_id']; ?>"><button type="submit" title="Remove from the vendor list"><?php echo $zbHist?'Remove':'Delete'; ?></button></form>
+</td></tr><?php endforeach; ?>
+</table>
+<?php $zbInactive=JnsChecksManager::inactiveVendors(); if ($zbInactive): ?>
+<h3>Removed vendors (<?php echo count($zbInactive); ?>)</h3>
+<p><small>These are off every pick list. History, reports and 1099 totals still include them. Reactivate to use one again<?php echo ' — or Delete permanently if it has no bills or payments'; ?>.</small></p>
+<table><tr><th>Name</th><th>Type</th><th class="r">Bills</th><th class="r">Payments</th><th></th></tr>
+<?php foreach($zbInactive as $v): $zbHist=((int)$v['bills_n']+(int)$v['payments_n'])>0; ?>
+<tr><td><?php echo zb_e($v['name']); ?></td><td><?php echo JnsChecksManager::payeeTypeLabel($v['payee_type']??'vendor'); ?><?php echo !empty($v['is_1099'])?' (1099)':''; ?></td><td class="r"><?php echo (int)$v['bills_n']; ?></td><td class="r"><?php echo (int)$v['payments_n']; ?></td>
+<td><form method="post" style="display:inline"><?php echo $tokenField; ?><input type="hidden" name="zb_action" value="reactivate_vendor"><input type="hidden" name="vendor_id" value="<?php echo (int)$v['vendor_id']; ?>"><button type="submit">Reactivate</button></form>
+<?php if (!$zbHist): ?><form method="post" style="display:inline" onsubmit="return confirm(<?php echo htmlspecialchars(json_encode('Delete '.($v['name']??'').' permanently? It has no bills or payments.'),ENT_QUOTES,'UTF-8'); ?>)"><?php echo $tokenField; ?><input type="hidden" name="zb_action" value="remove_vendor"><input type="hidden" name="vendor_id" value="<?php echo (int)$v['vendor_id']; ?>"><button type="submit">Delete permanently</button></form><?php endif; ?>
+</td></tr><?php endforeach; ?>
+</table>
+<?php endif; ?>
+</div>
 
 <?php elseif ($view==='bills'): ?>
 <div class="zb-card"><h2>Enter a bill</h2>
@@ -561,9 +595,9 @@ Payee/source <input name="payee"> Amount $ <input name="amount" required size="1
 <form method="post" style="display:inline" onsubmit="return confirm('Void this check? Bills reopen, number stays burned.');"><?php echo $tokenField; ?>
 <input type="hidden" name="zb_action" value="void_payment"><input type="hidden" name="payment_id" value="<?php echo (int)$r['payment_id']; ?>">
 <input name="reason" placeholder="void reason" required size="12"><button>Void</button></form>
-<form method="post" style="display:inline" onsubmit="return confirm('Void this number and reissue with a NEW check number? Use this when the check stock itself was ruined. If the stock is still good, cancel and use Reprint PDF (same #).');"><?php echo $tokenField; ?>
+<?php if($r['check_number']): ?><form method="post" style="display:inline" onsubmit="return confirm('Void this number and reissue with a NEW check number? Use this when the check stock itself was ruined. If the stock is still good, cancel and use Reprint PDF (same #).');"><?php echo $tokenField; ?>
 <input type="hidden" name="zb_action" value="reissue_payment"><input type="hidden" name="payment_id" value="<?php echo (int)$r['payment_id']; ?>">
-<input type="hidden" name="reason" value="Misprint — void & reissue"><button>Void &amp; reissue (new #)</button></form>
+<input type="hidden" name="reason" value="Misprint — void & reissue"><button>Void &amp; reissue (new #)</button></form><?php endif; ?>
 <?php endif; ?></td></tr><?php endforeach; ?>
 </table></div>
 

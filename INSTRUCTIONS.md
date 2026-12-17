@@ -3,9 +3,9 @@
 ## Installation
 
 1. Back up your store files and database.
-2. Unzip the download. It contains one folder: `JnsChecks/v1.0.0/`.
+2. Unzip the download. It contains one folder: `JnsChecks/v1.0.1/`.
 3. Copy that folder so the store contains:
-   `zc_plugins/JnsChecks/v1.0.0/manifest.php`
+   `zc_plugins/JnsChecks/v1.0.1/manifest.php`
    (Do not copy the GitHub repository root as the plugin folder, and do not
    rename `JnsChecks`.)
 4. In Zen Cart admin go to **Modules > Plugin Manager**, find **Zen Books**,
@@ -34,7 +34,7 @@ with your accountant / IRS Pub 15-T before paying anyone.
 
 ## Upgrade
 
-Back up first, replace `zc_plugins/JnsChecks/v1.0.0/` with the new package
+Back up first, replace `zc_plugins/JnsChecks/v1.0.1/` with the new package
 contents (or use Plugin Manager upgrade when a newer version folder is
 provided), then run Plugin Manager upgrade/install as prompted. Schema changes
 run only during install/upgrade, not on every page load. Financial data is
@@ -83,7 +83,7 @@ Dashboard also shows the due-date tracker (open bills soonest first;
 red = overdue, yellow = due within 7 days) and the Tax reserve card
 (see below). Zen Books is standalone — no recurring-bills plugin is
 included or required.
-1. Vendors: add each payee once and set Type — Vendor (materials/supplies) or Contractor (services for your business) (paid via Bills/Pay Bills, 1099-tracked, never W-2 payroll). Remit name/address, your account # with them, terms, 1099 flag. The Payroll tab also has Vendors and Contractors fields to pick/quick-add and see open + paid-this-year.
+1. Vendors: add each payee once and set Type — Vendor (materials/supplies) or Contractor (services for your business) (paid via Bills/Pay Bills, 1099-tracked, never W-2 payroll). Remit name/address, your account # with them, terms, 1099 flag. The Payroll tab also has Vendors and Contractors fields to pick/quick-add and see open + paid-this-year. To clean up the list, use **Remove** (or **Delete**) on the Vendors tab: a vendor/contractor with bill/payment history is deactivated — hidden from every pick list, history/reports/1099 kept, reactivatable under "Removed vendors" — and one with no history is deleted. Removal is blocked while open bills remain; pay or void those first.
 2. Bills: enter invoice #, amount, dates; attach the bill PDF/photo/email (.eml/.msg) if you have it.
    Same vendor + invoice # twice is blocked. Credit memo = negative amount.
 3. Pay Bills: tick "Pay in full" next to each bill to pay (or type the amount
@@ -141,8 +141,8 @@ first, and rename/merge accounts after import if names differ.
 1. Back up your store files and database, and test on a copy of your store
    first if you can.
 2. Unzip the download and copy the plugin folder so the store contains
-   `zc_plugins/JnsChecks/v1.0.0/manifest.php` (that is, upload the `JnsChecks`
-   folder into `zc_plugins/`, keeping the `v1.0.0` version folder inside it).
+   `zc_plugins/JnsChecks/v1.0.1/manifest.php` (that is, upload the `JnsChecks`
+   folder into `zc_plugins/`, keeping the `v1.0.1` version folder inside it).
    Do not rename the `JnsChecks` folder and do not copy the files loose into
    the store root. No core files are edited.
 3. In Zen Cart admin go to **Modules > Plugin Manager**, find the plugin,
@@ -153,7 +153,7 @@ first, and rename/merge accounts after import if names differ.
 
 ## Upgrade
 
-Back up first. Replace `zc_plugins/JnsChecks/v1.0.0/` with the new
+Back up first. Replace `zc_plugins/JnsChecks/v1.0.1/` with the new
 package contents (or add the newer version folder) and run the Plugin
 Manager upgrade/install as prompted. Schema changes run only during
 install/upgrade; all financial data and settings are preserved.

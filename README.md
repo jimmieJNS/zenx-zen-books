@@ -1,6 +1,6 @@
 # Zen Books (zenX)
 Vendor bills, check printing, bank register, reconciliation, reports and
-W-2 payroll for Zen Cart 2.2.x admin. Phases 1-3 in the v1.0.0 folder:
+W-2 payroll for Zen Cart 2.2.x admin. Phases 1-3 in the v1.0.1 folder:
 - Phase 1: vendors + contractors doing work (payee Type; contractors 1099-tracked via bills, shown as fields on Payroll), bills (PDF/photo/email (.eml/.msg) attachments outside web root), pay-bills
   runs (one check per vendor, amount in words, invoice stubs; tick
   "Pay in full" per bill or type a partial amount; watermarked preview
@@ -38,9 +38,9 @@ Checks assume pre-printed MICR stock; no bank account/routing numbers stored.
 ## Installation
 
 1. Back up your store files and database.
-2. Unzip the download. It contains one folder: `JnsChecks/v1.0.0/`.
+2. Unzip the download. It contains one folder: `JnsChecks/v1.0.1/`.
 3. Copy that folder so the store contains:
-   `zc_plugins/JnsChecks/v1.0.0/manifest.php`
+   `zc_plugins/JnsChecks/v1.0.1/manifest.php`
    (Do not copy the GitHub repository root as the plugin folder, and do not
    rename `JnsChecks`.)
 4. In Zen Cart admin go to **Modules > Plugin Manager**, find **Zen Books**,
@@ -69,7 +69,7 @@ with your accountant / IRS Pub 15-T before paying anyone.
 
 ## Upgrade
 
-Back up first, replace `zc_plugins/JnsChecks/v1.0.0/` with the new package
+Back up first, replace `zc_plugins/JnsChecks/v1.0.1/` with the new package
 contents (or use Plugin Manager upgrade when a newer version folder is
 provided), then run Plugin Manager upgrade/install as prompted. Schema changes
 run only during install/upgrade, not on every page load. Financial data is
@@ -123,8 +123,8 @@ Licensed under the **GNU General Public License v2.0** (the same licence Zen Car
 1. Back up your store files and database, and test on a copy of your store
    first if you can.
 2. Unzip the download and copy the plugin folder so the store contains
-   `zc_plugins/JnsChecks/v1.0.0/manifest.php` (that is, upload the `JnsChecks`
-   folder into `zc_plugins/`, keeping the `v1.0.0` version folder inside it).
+   `zc_plugins/JnsChecks/v1.0.1/manifest.php` (that is, upload the `JnsChecks`
+   folder into `zc_plugins/`, keeping the `v1.0.1` version folder inside it).
    Do not rename the `JnsChecks` folder and do not copy the files loose into
    the store root. No core files are edited.
 3. In Zen Cart admin go to **Modules > Plugin Manager**, find the plugin,
@@ -135,7 +135,7 @@ Licensed under the **GNU General Public License v2.0** (the same licence Zen Car
 
 ## Upgrade
 
-Back up first. Replace `zc_plugins/JnsChecks/v1.0.0/` with the new
+Back up first. Replace `zc_plugins/JnsChecks/v1.0.1/` with the new
 package contents (or add the newer version folder) and run the Plugin
 Manager upgrade/install as prompted. Schema changes run only during
 install/upgrade; all financial data and settings are preserved.

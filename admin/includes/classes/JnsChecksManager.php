@@ -20,15 +20,26 @@ class JnsChecksManager
         $r=self::one("SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='".self::esc(self::tableName($table))."' AND COLUMN_NAME='".self::esc($column)."'");
         return !empty($r);
     }
-    /** Translate unprefixed table names in plugin SQL to DB_PREFIX names. */
+    /** Translate unprefixed table names in plugin SQL to DB_PREFIX names.
+     *  Only SQL outside quoted string literals is rewritten, so saved text
+     *  (vendor names, memos, admin names) is never altered. */
     private static function prefixSql(string $sql): string {
         $prefix = defined('DB_PREFIX') ? (string)DB_PREFIX : '';
         if ($prefix==='') return $sql;
         $tables=['jns_checks_bank_accounts','jns_checks_vendors','jns_checks_bills','jns_checks_bill_lines','jns_checks_bill_files','jns_checks_payments','jns_checks_payment_allocations','jns_checks_register_entries','jns_checks_reconciliations','jns_checks_statement_files','jns_checks_statement_lines','jns_checks_audit','jns_checks_settings','jns_checks_employees','jns_checks_employee_recurring','jns_checks_pay_runs','jns_checks_pay_run_items','jns_checks_pay_run_lines','jns_time_clock_employees','jns_time_clock_events','configuration_group','configuration','admin_pages_to_profiles','admin','orders_products','orders_total','orders_status','orders','products'];
-        foreach($tables as $t){
-            $sql=preg_replace('/(?<![A-Za-z0-9_.])'.preg_quote($t,'/').'(?![A-Za-z0-9_])/', $prefix.$t, $sql);
+        $rewrite=function(string $chunk) use ($tables,$prefix): string {
+            foreach($tables as $t){
+                $chunk=preg_replace('/(?<![A-Za-z0-9_.])'.preg_quote($t,'/').'(?![A-Za-z0-9_])/', $prefix.$t, $chunk);
+            }
+            return $chunk;
+        };
+        // Split out single-quoted literals ('' and \' escapes) and copy them verbatim.
+        $parts=preg_split("/('(?:[^'\\\\]|\\\\.|'')*')/", $sql, -1, PREG_SPLIT_DELIM_CAPTURE);
+        foreach($parts as $i=>$part){
+            if($part==='' || $part[0]==="'") continue;
+            $parts[$i]=$rewrite($part);
         }
-        return $sql;
+        return implode('',$parts);
     }
     public static function cents($v): int { $v = str_replace([',','$',' '], '', trim((string)$v)); if ($v===''||!is_numeric($v)) return 0; return (int)round(((float)$v)*100); }
     public static function money(int $c): string { return ($c<0?'-$':'$') . number_format(abs($c)/100, 2); }
@@ -39,7 +50,18 @@ class JnsChecksManager
     public static function dbQ(string $sql) { return self::q($sql); }
     public static function dbRows(string $sql): array { return self::rows($sql); }
     public static function dbOne(string $sql) { return self::one($sql); }
-    public static function validDate($d): bool { return is_string($d) && preg_match('/^\d{4}-\d{2}-\d{2}$/',$d) && strtotime($d)!==false; }
+    /** True only for a complete, decodable PNG/JPEG (truncated files rejected). */
+    public static function validSignatureImage(string $path): bool {
+        $info=@getimagesize($path);
+        if($info===false || !in_array($info[2],[IMAGETYPE_PNG,IMAGETYPE_JPEG],true)) return false;
+        $data=@file_get_contents($path);
+        if($data===false || $data==='') return false;
+        if($info[2]===IMAGETYPE_PNG && substr($data,-12)!==hex2bin('0000000049454e44ae426082')) return false; // IEND
+        if($info[2]===IMAGETYPE_JPEG && substr($data,-2)!=="\xFF\xD9") return false; // EOI
+        if(function_exists('imagecreatefromstring')){ $im=@imagecreatefromstring($data); if($im===false) return false; imagedestroy($im); }
+        return true;
+    }
+    public static function validDate($d): bool { if(!is_string($d) || !preg_match('/^(\d{4})-(\d{2})-(\d{2})$/',$d,$m)) return false; return checkdate((int)$m[2],(int)$m[3],(int)$m[1]); }
 
     public static function ensureSchema(): void
     {
@@ -168,8 +190,16 @@ class JnsChecksManager
         $base=self::privateBase();
         $doc=isset($_SERVER['DOCUMENT_ROOT']) ? rtrim((string)$_SERVER['DOCUMENT_ROOT'],'/') : '';
         if ($doc==='') return true;
-        $realBase=$base; $realDoc=$doc;
-        // Compare normalized paths; if private base is document root or below it, unsafe.
+        // Resolve symlinks via the nearest existing ancestor of each path.
+        $resolve=function(string $p): string {
+            $p=rtrim(str_replace('\\','/',$p),'/');
+            $suffix='';
+            while($p!=='' && !file_exists($p)){ $suffix='/'.basename($p).$suffix; $p=dirname($p); }
+            $real=$p!=='' ? realpath($p) : false;
+            return rtrim(str_replace('\\','/',$real!==false?$real:$p),'/').$suffix;
+        };
+        $realBase=$resolve($base); $realDoc=$resolve($doc);
+        // If private base is document root or below it, unsafe.
         return !($realBase===$realDoc || strpos($realBase.'/', $realDoc.'/')===0);
     }
     public static function privateDirError(): string {
@@ -181,7 +211,7 @@ class JnsChecksManager
         if (!is_dir($dir)) @mkdir($dir, 0750, true);
         foreach(array_unique([$base,$dir]) as $d){
             if (is_dir($d)) {
-                if (!is_file($d.'/.htaccess')) @file_put_contents($d.'/.htaccess',"Require all denied\nDeny from all\n");
+                if (!is_file($d.'/.htaccess')) @file_put_contents($d.'/.htaccess',"<IfModule mod_authz_core.c>\nRequire all denied\n</IfModule>\n<IfModule !mod_authz_core.c>\nDeny from all\n</IfModule>\n");
                 if (!is_file($d.'/index.html')) @file_put_contents($d.'/index.html','');
             }
         }
@@ -249,7 +279,7 @@ class JnsChecksManager
     public static function payeeTypeLabel($t): string { return self::payeeType($t)==='contractor' ? 'Contractor' : 'Vendor'; }
     public static function vendors(?string $type=null): array {
         $year=(int)date('Y'); $w=$type!==null ? " AND v.payee_type='".self::payeeType($type)."'" : '';
-        return self::rows("SELECT v.*, COALESCE((SELECT SUM(b.amount_cents-b.amount_paid_cents) FROM jns_checks_bills b WHERE b.vendor_id=v.vendor_id AND b.status IN ('open','partial')),0) AS open_cents, COALESCE((SELECT SUM(p.amount_cents) FROM jns_checks_payments p WHERE p.vendor_id=v.vendor_id AND p.status<>'void' AND YEAR(p.payment_date)=$year),0) AS paid_ytd_cents FROM jns_checks_vendors v WHERE v.active=1$w ORDER BY v.name");
+        return self::rows("SELECT v.*, COALESCE((SELECT SUM(b.amount_cents-b.amount_paid_cents) FROM jns_checks_bills b WHERE b.vendor_id=v.vendor_id AND b.status IN ('open','partial')),0) AS open_cents, COALESCE((SELECT SUM(p.amount_cents) FROM jns_checks_payments p WHERE p.vendor_id=v.vendor_id AND p.status<>'void' AND YEAR(p.payment_date)=$year),0) AS paid_ytd_cents, (SELECT COUNT(*) FROM jns_checks_bills b WHERE b.vendor_id=v.vendor_id) AS bills_n, (SELECT COUNT(*) FROM jns_checks_payments p WHERE p.vendor_id=v.vendor_id) AS payments_n FROM jns_checks_vendors v WHERE v.active=1$w ORDER BY v.name");
     }
     public static function vendor(int $id) { return self::one("SELECT * FROM jns_checks_vendors WHERE vendor_id=$id"); }
     public static function termsLabel($days): string { $d=(int)$days; return $d===0?'COD':'Net '.$d; }
@@ -274,7 +304,7 @@ class JnsChecksManager
     }
     /** Days until due (negative = overdue), null if no due date. */
     public static function daysUntilDue($due): ?int {
-        if (!$due || !preg_match('/^\d{4}-\d{2}-\d{2}$/',(string)$due)) return null;
+        if (!$due || !self::validDate((string)$due)) return null;
         $today=new DateTime(self::today()); $d=new DateTime((string)$due);
         return (int)$today->diff($d)->format('%r%a');
     }
@@ -303,6 +333,48 @@ class JnsChecksManager
         self::q("UPDATE jns_checks_vendors SET name='".self::esc($d['name']??'')."',remit_name='".self::esc($d['remit_name']??'')."',address1='".self::esc($d['address1']??'')."',address2='".self::esc($d['address2']??'')."',city='".self::esc($d['city']??'')."',state='".self::esc($d['state']??'')."',postcode='".self::esc($d['postcode']??'')."',phone='".self::esc($d['phone']??'')."',email='".self::esc($d['email']??'')."',account_number='".self::esc($d['account_number']??'')."',default_terms_days=".self::termsDaysFromInput($d).",credit_limit_cents=".max(0,self::cents($d['credit_limit']??0)).",default_category='".self::esc($d['default_category']??'')."',payee_type='".self::payeeType($d)."',is_1099=".(!empty($d['is_1099'])||self::payeeType($d)==='contractor'?1:0).",notes='".self::esc($d['notes']??'')."',last_modified=NOW() WHERE vendor_id=$id");
         self::audit('vendor_update','vendor',$id,['name'=>$d['name']??'','payee_type'=>self::payeeType($d),'terms_days'=>self::termsDaysFromInput($d),'credit_limit_cents'=>max(0,self::cents($d['credit_limit']??0))]);
     }
+    /** Vendors/contractors removed from the pick lists (active=0), for cleanup/reactivation. */
+    public static function inactiveVendors(): array {
+        return self::rows("SELECT v.*, (SELECT COUNT(*) FROM jns_checks_bills b WHERE b.vendor_id=v.vendor_id) AS bills_n, (SELECT COUNT(*) FROM jns_checks_payments p WHERE p.vendor_id=v.vendor_id) AS payments_n FROM jns_checks_vendors v WHERE v.active=0 ORDER BY v.name");
+    }
+    /** History guard counts for remove/deactivate: all bills, open bills, all payments. */
+    public static function vendorUsage(int $id): array {
+        $r=self::one("SELECT (SELECT COUNT(*) FROM jns_checks_bills WHERE vendor_id=$id) AS bills_n, (SELECT COUNT(*) FROM jns_checks_bills WHERE vendor_id=$id AND status IN ('open','partial')) AS open_bills_n, (SELECT COUNT(*) FROM jns_checks_payments WHERE vendor_id=$id) AS payments_n");
+        return ['bills_n'=>(int)($r['bills_n']??0),'open_bills_n'=>(int)($r['open_bills_n']??0),'payments_n'=>(int)($r['payments_n']??0)];
+    }
+    /**
+     * Remove a vendor/contractor from the cleanup list. Returns [message, error].
+     * Guard: open/partial bills block removal entirely (pay or void them first).
+     * Any bill/payment history => deactivate only (active=0): hidden from every
+     * pick list, history/reports/1099 preserved, reactivatable below.
+     * No history at all => row deleted permanently.
+     */
+    public static function removeVendor(int $id): array {
+        $v=self::vendor($id);
+        if (!$v) return ['','Vendor not found — it may already have been removed.'];
+        $label=self::payeeTypeLabel($v['payee_type']??'vendor');
+        $u=self::vendorUsage($id);
+        if ($u['open_bills_n']>0) {
+            return ['', $label.' "'.($v['name']??'').'" still has '.$u['open_bills_n'].' open bill'.($u['open_bills_n']===1?'':'s').' ('.self::money(self::vendorOpenCents($id)).' open) — pay or void those first, then remove. Nothing was changed.'];
+        }
+        if ($u['bills_n']>0 || $u['payments_n']>0) {
+            self::q("UPDATE jns_checks_vendors SET active=0, last_modified=NOW() WHERE vendor_id=$id");
+            self::audit('vendor_deactivate','vendor',$id,['name'=>$v['name'],'payee_type'=>self::payeeType($v['payee_type']??'vendor'),'bills_n'=>$u['bills_n'],'payments_n'=>$u['payments_n']]);
+            return [$label.' "'.($v['name']??'').'" removed from the list (deactivated). Its '.$u['bills_n'].' bill'.($u['bills_n']===1?'':'s').' and '.$u['payments_n'].' payment'.($u['payments_n']===1?'':'s').' stay in history/reports; reactivate it any time under "Removed vendors" below.',''];
+        }
+        self::q("DELETE FROM jns_checks_vendors WHERE vendor_id=$id");
+        self::audit('vendor_delete','vendor',$id,['name'=>$v['name'],'payee_type'=>self::payeeType($v['payee_type']??'vendor')]);
+        return [$label.' "'.($v['name']??'').'" deleted — it had no bills or payments.',''];
+    }
+    /** Bring a deactivated vendor/contractor back onto the pick lists. Returns [message, error]. */
+    public static function reactivateVendor(int $id): array {
+        $v=self::vendor($id);
+        if (!$v) return ['','Vendor not found.'];
+        if ((int)($v['active']??1)===1) return [self::payeeTypeLabel($v['payee_type']??'vendor').' "'.($v['name']??'').'" is already active.',''];
+        self::q("UPDATE jns_checks_vendors SET active=1, last_modified=NOW() WHERE vendor_id=$id");
+        self::audit('vendor_reactivate','vendor',$id,['name'=>$v['name'],'payee_type'=>self::payeeType($v['payee_type']??'vendor')]);
+        return [self::payeeTypeLabel($v['payee_type']??'vendor').' "'.($v['name']??'').'" reactivated — back on the list.',''];
+    }
     public static function bills(string $status=''): array {
         $w = $status ? "WHERE b.status='".self::esc($status)."'" : '';
         return self::rows("SELECT b.*, v.name AS vendor_name, (b.amount_cents-b.amount_paid_cents) AS balance_cents FROM jns_checks_bills b JOIN jns_checks_vendors v ON v.vendor_id=b.vendor_id $w ORDER BY b.due_date, b.bill_id");
@@ -314,12 +386,15 @@ class JnsChecksManager
         global $db;
         $vid=(int)$d['vendor_id']; $inv=trim((string)$d['invoice_number']);
         if ($vid<=0 || $inv==='') return [0,'Vendor and invoice number are required.'];
+        $vv=self::vendor($vid);
+        if (!$vv) return [0,'Vendor not found.'];
+        if ((int)($vv['active']??1)!==1) return [0,'"'.($vv['name']??'Vendor').'" was removed from the vendor list — reactivate it on the Vendors tab before entering a bill.'];
         $dup = self::one("SELECT bill_id FROM jns_checks_bills WHERE vendor_id=$vid AND invoice_number='".self::esc($inv)."'");
         if ($dup) return [0,'Duplicate bill: this vendor already has invoice '.$inv.' (bill #'.$dup['bill_id'].'). Hard stop — not entered.'];
         $amt = self::cents($d['amount']);
         if ($amt===0) return [0,'Enter a bill amount (negative for a credit memo).'];
-        $billDate = preg_match('/^\d{4}-\d{2}-\d{2}$/',$d['bill_date']??'') ? $d['bill_date'] : self::today();
-        $due = preg_match('/^\d{4}-\d{2}-\d{2}$/',$d['due_date']??'') ? $d['due_date'] : null;
+        $billDate = self::validDate($d['bill_date']??'') ? $d['bill_date'] : self::today();
+        $due = self::validDate($d['due_date']??'') ? $d['due_date'] : null;
         if (!$due) { $v=self::vendor($vid); $due=(new DateTime($billDate))->modify('+'.max(0,(int)($v['default_terms_days']??30)).' days')->format('Y-m-d'); }
         self::q("INSERT INTO jns_checks_bills (vendor_id,invoice_number,bill_date,due_date,amount_cents,status,memo,entered_by_admin_id,date_added,last_modified) VALUES ($vid,'".self::esc($inv)."','$billDate','$due',$amt,'open','".self::esc($d['memo']??'')."',".self::currentAdmin()['id'].",NOW(),NOW())");
         $id=(int)$db->Insert_ID();
