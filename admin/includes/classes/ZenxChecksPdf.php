@@ -3,7 +3,7 @@
  * variable fields only. Styles: voucher_top (default), voucher_middle,
  * voucher_bottom, three_per_page, standard_top, wallet.
  * Alignment X/Y offsets are stored per style (hundredths of an inch). */
-class JnsChecksPdf
+class ZenxChecksPdf
 {
     public static function styles(): array
     {
@@ -22,13 +22,13 @@ class JnsChecksPdf
     }
     public static function defaultStyle(): string
     {
-        return self::validStyle(JnsChecksManager::zbSetting('check_style','voucher_top'));
+        return self::validStyle(ZenxChecksManager::zbSetting('check_style','voucher_top'));
     }
     /** [x,y] offsets in inches for a style; voucher_top falls back to account offsets. */
     public static function offsets(string $style, $account=null): array
     {
-        $x=JnsChecksManager::zbSetting('align_'.$style.'_x','');
-        $y=JnsChecksManager::zbSetting('align_'.$style.'_y','');
+        $x=ZenxChecksManager::zbSetting('align_'.$style.'_x','');
+        $y=ZenxChecksManager::zbSetting('align_'.$style.'_y','');
         if ($x==='' && $style==='voucher_top' && $account) $x=(string)(int)$account['align_x'];
         if ($y==='' && $style==='voucher_top' && $account) $y=(string)(int)$account['align_y'];
         return [((int)$x)/100, ((int)$y)/100];
@@ -47,10 +47,10 @@ class JnsChecksPdf
     }
     private static function sigPath(): string
     {
-        if (JnsChecksManager::setting('JNS_CHECKS_SIGNATURE_ENABLED','0')!=='1') return '';
-        $f=JnsChecksManager::setting('JNS_CHECKS_SIGNATURE_FILE','');
-        $p=$f?JnsChecksManager::privateDir('signature').'/'.basename($f):'';
-        return ($p && is_file($p) && JnsChecksManager::validSignatureImage($p)) ? $p : '';
+        if (ZenxChecksManager::setting('JNS_CHECKS_SIGNATURE_ENABLED','0')!=='1') return '';
+        $f=ZenxChecksManager::setting('JNS_CHECKS_SIGNATURE_FILE','');
+        $p=$f?ZenxChecksManager::privateDir('signature').'/'.basename($f):'';
+        return ($p && is_file($p) && ZenxChecksManager::validSignatureImage($p)) ? $p : '';
     }
     /** Draw one check face with its top edge at $top (inches). $w = check width. */
     private static function drawCheck($pdf, float $top, float $ox, float $oy, string $payee, int $amt, string $date, string $memo, array $addrLines, string $sigPath, float $w=8.5): void
@@ -60,9 +60,15 @@ class JnsChecksPdf
         $pdf->SetXY(($w-1.6)*$scale+0.0+$ox, $top+0.55+$oy); $pdf->Cell(1.2,0.25,$date,0,0,'R');
         $pdf->SetXY(1.1*$scale+$ox, $top+1.15+$oy); $pdf->Cell(4.8*$scale,0.3,$payee);
         $pdf->SetFont('Helvetica','B',12);
-        $pdf->SetXY(($w-2.1)+$ox, $top+1.15+$oy); $pdf->Cell(1.7,0.3,number_format($amt/100,2),0,0,'R');
+        // Numeric amount sits in the pre-printed $ box, which is below the
+        // payee line on standard voucher stock (v1.0.15: down 0.24in, left
+        // 0.15in from the old payee-line position). Fine-tune per store with
+        // the amount-only offsets in Settings (hundredths of an inch).
+        $amx=((int)ZenxChecksManager::zbSetting('align_amount_x','0'))/100;
+        $amy=((int)ZenxChecksManager::zbSetting('align_amount_y','0'))/100;
+        $pdf->SetXY(($w-2.25)+$ox+$amx, $top+1.39+$oy+$amy); $pdf->Cell(1.65,0.3,number_format($amt/100,2),0,0,'R');
         $pdf->SetFont('Helvetica','',10);
-        $pdf->SetXY(0.7*$scale+$ox, $top+1.62+$oy); $pdf->Cell(6.6*$scale,0.3,JnsChecksManager::amountInWords($amt).' DOLLARS');
+        $pdf->SetXY(0.7*$scale+$ox, $top+1.62+$oy); $pdf->Cell(6.6*$scale,0.3,ZenxChecksManager::amountInWords($amt).' DOLLARS');
         $pdf->SetXY(0.7*$scale+$ox, $top+2.75+$oy); $pdf->Cell(3.8*$scale,0.25,$memo);
         if ($sigPath) { try { $pdf->Image($sigPath, ($w-2.9)+$ox, $top+2.45+$oy, 2.2, 0.55); } catch (Throwable $e) { /* damaged signature: print without it */ } }
         $pdf->SetFont('Helvetica','',10);
@@ -99,7 +105,7 @@ class JnsChecksPdf
         $pdf->SetXY(0.5,10.58); $pdf->Cell(7.5,0.3,'PREVIEW - NOT A CHECK - DO NOT CASH',0,0,'C');
         $pdf->SetTextColor(0,0,0);
     }
-    /** Vendor checks. $payments rows from JnsChecksManager::payments();
+    /** Vendor checks. $payments rows from ZenxChecksManager::payments();
      * $preview=true renders watermarked pseudo-payments (no check number). */
     public static function render(array $payments, $style=null, bool $preview=false): string
     {
@@ -108,7 +114,7 @@ class JnsChecksPdf
         $perPage=$style==='three_per_page'?3:1;
         $i=0;
         foreach($payments as $p){
-            $acct=JnsChecksManager::account((int)$p['account_id']);
+            $acct=ZenxChecksManager::account((int)$p['account_id']);
             [$ox,$oy]=self::offsets($style,$acct);
             if ($i%$perPage===0) $pdf->AddPage();
             $payee=$p['remit_name'] ?: $p['vendor_name'];
@@ -119,7 +125,7 @@ class JnsChecksPdf
             if ($style==='three_per_page' || $style==='wallet') {
                 // no stub: put invoice numbers in the memo line (minimal)
                 $invs=[];
-                foreach(($p['_allocations'] ?? JnsChecksManager::allocations((int)$p['payment_id'])) as $a) $invs[]=$a['invoice_number'];
+                foreach(($p['_allocations'] ?? ZenxChecksManager::allocations((int)$p['payment_id'])) as $a) $invs[]=$a['invoice_number'];
                 if ($invs) $memo=trim($memo.' Inv: '.implode(', ',$invs));
                 $top=$style==='three_per_page' ? ($i%3)*3.5 : 0.0;
                 self::drawCheck($pdf,$top,$ox,$oy,$payee,$amt,$date,substr($memo,0,70),$addr,$sig,$style==='wallet'?6.0:8.5);
@@ -136,7 +142,7 @@ class JnsChecksPdf
                         $pdf->SetXY($x,$y); $pdf->Cell($w,0.25,$h,0,0,$x>4?'R':'L');
                     }
                     $y+=0.3; $pdf->SetFont('Helvetica','',10);
-                    foreach(($p['_allocations'] ?? JnsChecksManager::allocations((int)$p['payment_id'])) as $a){
+                    foreach(($p['_allocations'] ?? ZenxChecksManager::allocations((int)$p['payment_id'])) as $a){
                         $pdf->SetXY(0.6,$y); $pdf->Cell(2.2,0.25,$a['invoice_number']);
                         $pdf->SetXY(2.9,$y); $pdf->Cell(1.2,0.25,date('m/d/Y',strtotime($a['bill_date'])));
                         $pdf->SetXY(4.2,$y); $pdf->Cell(1.3,0.25,number_format(((int)$a['bill_amount'])/100,2),0,0,'R');
@@ -145,7 +151,7 @@ class JnsChecksPdf
                         $y+=0.27; if ($y>$stubTop+2.7) break;
                     }
                     $pdf->SetFont('Helvetica','B',11);
-                    $pdf->SetXY(5.6,$stubTop+2.85); $pdf->Cell(2.3,0.3,'Total '.JnsChecksManager::money($amt),0,0,'R');
+                    $pdf->SetXY(5.6,$stubTop+2.85); $pdf->Cell(2.3,0.3,'Total '.ZenxChecksManager::money($amt),0,0,'R');
                     if (!empty($p['account_number'])){ $pdf->SetFont('Helvetica','',9); $pdf->SetXY(0.6,$stubTop+2.85); $pdf->Cell(4,0.3,'Account #'.$p['account_number']); }
                 }
             }
@@ -163,9 +169,9 @@ class JnsChecksPdf
         $perPage=$style==='three_per_page'?3:1;
         $i=0; $summaryItems=[];
         foreach($items as $it){
-            $run=JnsChecksPayroll::run((int)$it['run_id']);
-            $emp=JnsChecksPayroll::employee((int)$it['employee_id']);
-            $acct=JnsChecksManager::account((int)$run['account_id']);
+            $run=ZenxChecksPayroll::run((int)$it['run_id']);
+            $emp=ZenxChecksPayroll::employee((int)$it['employee_id']);
+            $acct=ZenxChecksManager::account((int)$run['account_id']);
             [$ox,$oy]=self::offsets($style,$acct);
             if ($i%$perPage===0) $pdf->AddPage();
             $payee=$emp['name']; $amt=(int)$it['net_cents'];
@@ -187,8 +193,8 @@ class JnsChecksPdf
         }
         // separate stub summary pages for no-stub styles
         foreach($summaryItems as $it){
-            $run=JnsChecksPayroll::run((int)$it['run_id']);
-            $emp=JnsChecksPayroll::employee((int)$it['employee_id']);
+            $run=ZenxChecksPayroll::run((int)$it['run_id']);
+            $emp=ZenxChecksPayroll::employee((int)$it['employee_id']);
             $pdf->AddPage();
             $pdf->SetFont('Helvetica','B',13); $pdf->SetXY(0.6,0.4);
             $pdf->Cell(7,0.3,'Pay stub — '.$emp['name'].' '.($preview?'(PREVIEW, no check #)':'(check #'.$it['check_number'].')'));
@@ -208,7 +214,7 @@ class JnsChecksPdf
         $pdf->SetXY(0.6,$stubTop+0.3); $pdf->Cell(7,0.25,'Pay period '.$run['period_start'].' to '.$run['period_end']);
         $y=$stubTop+0.62;
         $left=[]; $right=[];
-        foreach(JnsChecksPayroll::itemLines((int)$it['item_id']) as $l){
+        foreach(ZenxChecksPayroll::itemLines((int)$it['item_id']) as $l){
             if ($l['kind']==='earning') {
                 $label=$l['label'];
                 if ((int)$l['hours_x100']>0) $label.=' '.number_format(((int)$l['hours_x100'])/100,2).'h';
@@ -239,10 +245,64 @@ class JnsChecksPdf
         $pdf->SetXY(4.0,$stubTop+2.8);
         $pdf->Cell(3.9,0.25,'YTD fed '.$m($it['ytd_federal_cents']).'  SS '.$m($it['ytd_ss_tax_cents']).'  Med '.$m($it['ytd_medicare_tax_cents']),0,0,'R');
     }
+
+    /** Installer bill / work order PDF (no signature lines): WO number = order number, INST lines
+     *  only, at installer prices with qty and line amount (qty x installer price) plus installer
+     *  total; no materials, no customer prices. */
+    public static function renderWorkOrder(array $d, string $payee=''): string
+    {
+        $o=$d['order']; $pdf=self::newPdf(); $pdf->SetAutoPageBreak(true,0.6); $pdf->AddPage();
+        $t=function($v){ return iconv('UTF-8','windows-1252//TRANSLIT',(string)$v) ?: (string)$v; };
+        $pdf->SetFont('Helvetica','B',20); $pdf->SetXY(0.6,0.5);
+        $pdf->Cell(5.0,0.4,$t('WORK ORDER '.$d['wo']));
+        $pdf->SetFont('Helvetica','',11); $pdf->SetXY(5.6,0.55);
+        $pdf->Cell(2.3,0.3,$t('Order #'.(int)$o['orders_id']),0,0,'R');
+        $pdf->SetXY(5.6,0.85); $pdf->Cell(2.3,0.3,$t('Date: '.date('m/d/Y')),0,0,'R');
+        $y=1.25; $pdf->SetFont('Helvetica','',11);
+        $addr=array_filter([trim(($o['delivery_name']??'').(!empty($o['delivery_company'])?' / '.$o['delivery_company']:'')),$o['delivery_street_address']??'',trim(($o['delivery_city']??'').', '.($o['delivery_state']??'').' '.($o['delivery_postcode']??''))]);
+        $pdf->SetXY(0.6,$y); $pdf->SetFont('Helvetica','B',11); $pdf->Cell(3.6,0.25,$t('Job site / customer'));
+        $pdf->SetXY(4.4,$y); $pdf->Cell(3.5,0.25,$t('Installer'));
+        $pdf->SetFont('Helvetica','',11); $y+=0.28;
+        $left=array_merge([($o['customers_name']??'').(!empty($o['customers_company'])?' / '.$o['customers_company']:'')],$addr);
+        if(!empty($o['customers_telephone'])) $left[]='Phone: '.$o['customers_telephone'];
+        $right=array_filter([$payee,'Installation labor only']);
+        for($i=0;$i<max(count($left),count($right));$i++){
+            if(isset($left[$i])){ $pdf->SetXY(0.6,$y); $pdf->Cell(3.7,0.24,$t($left[$i])); }
+            if(isset($right[$i])){ $pdf->SetXY(4.4,$y); $pdf->Cell(3.5,0.24,$t($right[$i])); }
+            $y+=0.24;
+        }
+        $y+=0.25;
+        $cols=[['Model',1.1,'L'],['Installation',3.7,'L'],['Qty',0.85,'R'],['Installer price',1.0,'R'],['Amount',1.05,'R']];
+        $pdf->SetFillColor(235,238,245); $pdf->SetFont('Helvetica','B',10); $x=0.6; $pdf->SetXY($x,$y);
+        foreach($cols as $c){ $pdf->Cell($c[1],0.32,$t($c[0]),1,0,$c[2],true); }
+        $y+=0.32; $pdf->SetFont('Helvetica','',10);
+        $fmtQty=function($q){ $q=(float)$q; return rtrim(rtrim(number_format($q,2,'.',''),'0'),'.'); };
+        foreach($d['lines'] as $l){
+            $desc=$l['name'].($l['attributes']?' ('.implode('; ',$l['attributes']).')':'');
+            $lines=max(1,(int)ceil($pdf->GetStringWidth($t($desc))/3.5));
+            $h=max(0.32,$lines*0.2+0.12);
+            if($y+$h>9.6){ $pdf->AddPage(); $y=0.6; }
+            $pdf->SetXY(0.6,$y); $pdf->Cell(1.1,$h,$t($l['model']),1);
+            $pdf->SetXY(1.7,$y); $pdf->MultiCell(3.7,$h/max(1,$lines),$t($desc),1);
+            $pdf->SetXY(5.4,$y); $pdf->Cell(0.85,$h,$fmtQty($l['qty']??0),1,0,'R');
+            $pdf->SetXY(6.25,$y); $pdf->Cell(1.0,$h,'$'.number_format($l['installer_unit'],2),1,0,'R');
+            $pdf->SetXY(7.25,$y); $pdf->Cell(1.05,$h,'$'.number_format(((int)($l['installer_cents']??0))/100,2),1,0,'R');
+            $y+=$h;
+        }
+        $pdf->SetFont('Helvetica','B',10);
+        $pdf->SetXY(0.6,$y); $pdf->Cell(6.65,0.34,$t('Installer total'),1,0,'R',true);
+        $pdf->SetXY(7.25,$y); $pdf->Cell(1.05,0.34,'$'.number_format(((int)($d['installer_cents']??0))/100,2),1,0,'R',true);
+        $y+=0.34;
+        $y+=0.35; $pdf->SetFont('Helvetica','',10);
+        $pdf->SetXY(0.6,$y); $pdf->MultiCell(7.7,0.24,$t('Notes: ___________________________________________________________________________'."\n".'___________________________________________________________________________________'));
+        $pdf->SetFont('Helvetica','I',9); $pdf->SetXY(0.6,10.35);
+        $pdf->Cell(7.7,0.25,$t($d['wo'].' = order #'.(int)$o['orders_id'].' - installation only, installer prices.'));
+        return $pdf->Output('S');
+    }
     public static function alignmentTest(int $accountId, $style=null): string
     {
         $style=self::validStyle($style ?: self::defaultStyle());
-        $acct=JnsChecksManager::account($accountId);
+        $acct=ZenxChecksManager::account($accountId);
         [$ox,$oy]=self::offsets($style,$acct);
         $pdf=self::newPdf(); $pdf->AddPage();
         $pdf->SetFont('Helvetica','B',12); $pdf->SetXY(0.6,0.25);
@@ -252,7 +312,9 @@ class JnsChecksPdf
         $tops=$style==='three_per_page' ? [0,3.5,7.0] : [self::checkTop($style)];
         $w=$style==='wallet'?6.0:8.5;
         foreach($tops as $top){
-            $fields=[['DATE',$w-1.6,0.55,1.2],['PAYEE',1.1,1.15,4.8],['AMOUNT',$w-2.1,1.15,1.7],['AMOUNT IN WORDS',0.7,1.62,6.6],['MEMO',0.7,2.75,3.8],['SIGNATURE',$w-2.9,2.45,2.2]];
+            $amx=((int)ZenxChecksManager::zbSetting('align_amount_x','0'))/100;
+            $amy=((int)ZenxChecksManager::zbSetting('align_amount_y','0'))/100;
+            $fields=[['DATE',$w-1.6,0.55,1.2],['PAYEE',1.1,1.15,4.8],['AMOUNT',$w-2.25+$amx,1.39+$amy,1.65],['AMOUNT IN WORDS',0.7,1.62,6.6],['MEMO',0.7,2.75,3.8],['SIGNATURE',$w-2.9,2.45,2.2]];
             foreach($fields as [$label,$x,$y,$fw]){
                 $pdf->Rect($x+$ox,$top+$y+$oy,$fw,0.32);
                 $pdf->SetXY($x+$ox,$top+$y+$oy); $pdf->Cell($fw,0.32,$label);
@@ -268,3 +330,6 @@ class JnsChecksPdf
         return $pdf->Output('S');
     }
 }
+
+// Legacy class alias for cross-plugin/template references (dual-read).
+if (!class_exists('JnsChecksPdf', false)) class_alias('ZenxChecksPdf', 'JnsChecksPdf');

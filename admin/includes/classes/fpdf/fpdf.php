@@ -1549,7 +1549,7 @@ protected function _parsegif($file)
 	ob_start();
 	imagepng($im);
 	$data = ob_get_clean();
-	imagedestroy($im);
+	if(PHP_VERSION_ID < 80500) imagedestroy($im); // deprecated in PHP 8.5
 	$f = fopen('php://temp','rb+');
 	if(!$f)
 		$this->Error('Unable to create memory stream');

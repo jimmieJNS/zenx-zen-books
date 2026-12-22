@@ -3,32 +3,32 @@
  * Money = integer cents. Federal withholding is a configurable percentage-method
  * ESTIMATE (seeded defaults) — verify with your accountant / IRS Pub 15-T before real use.
  * Only SSN last-4 is stored, never a full SSN. */
-class JnsChecksPayroll
+class ZenxChecksPayroll
 {
-    private static function q($s){ return JnsChecksManager::dbQ($s); }
-    private static function rows($s){ return JnsChecksManager::dbRows($s); }
-    private static function one($s){ return JnsChecksManager::dbOne($s); }
-    private static function esc($s){ return JnsChecksManager::esc($s); }
+    private static function q($s){ return ZenxChecksManager::dbQ($s); }
+    private static function rows($s){ return ZenxChecksManager::dbRows($s); }
+    private static function one($s){ return ZenxChecksManager::dbOne($s); }
+    private static function esc($s){ return ZenxChecksManager::esc($s); }
     public static function periodsPerYear(string $freq): int
     {
         return ['weekly'=>52,'biweekly'=>26,'semimonthly'=>24,'monthly'=>12][$freq] ?? 52;
     }
     public static function taxSetting(string $k, int $def=0): int
     {
-        $v=JnsChecksManager::zbSetting($k,'');
+        $v=ZenxChecksManager::zbSetting($k,'');
         return $v==='' ? $def : (int)$v;
     }
 
     // ---------------- Employees ----------------
     public static function employees(bool $activeOnly=false): array
     {
-        return self::rows("SELECT * FROM jns_checks_employees ".($activeOnly?"WHERE active=1":'')." ORDER BY active DESC, name");
+        return self::rows("SELECT * FROM zenx_checks_employees ".($activeOnly?"WHERE active=1":'')." ORDER BY active DESC, name");
     }
-    public static function employee(int $id){ return self::one("SELECT * FROM jns_checks_employees WHERE employee_id=$id"); }
+    public static function employee(int $id){ return self::one("SELECT * FROM zenx_checks_employees WHERE employee_id=$id"); }
     public static function saveEmployee(array $d): array
     {
         global $db;
-        if (!JnsChecksManager::canMoney()) return [0,'Payroll is restricted to allowed admin profiles (pay rates are sensitive).'];
+        if (!ZenxChecksManager::canMoney()) return [0,'Payroll is restricted to allowed admin profiles (pay rates are sensitive).'];
         $name=trim((string)($d['name']??''));
         if ($name==='') return [0,'Employee name is required (payroll is in the employee\'s own name).'];
         $freq=in_array($d['frequency']??'',['weekly','biweekly','semimonthly','monthly'],true)?$d['frequency']:'weekly';
@@ -38,54 +38,54 @@ class JnsChecksPayroll
         if ($multBp<10000) $multBp=15000;
         $threshX100=(int)round(((float)($d['overtime_threshold']??40))*100);
         if ($threshX100<=0) $threshX100=4000;
-        $hire=JnsChecksManager::validDate($d['hire_date']??'')?"'".self::esc($d['hire_date'])."'":'NULL';
+        $hire=ZenxChecksManager::validDate($d['hire_date']??'')?"'".self::esc($d['hire_date'])."'":'NULL';
         $tcId=!empty($d['time_clock_employee_id'])?(int)$d['time_clock_employee_id']:'NULL';
-        $vals="name='".self::esc($name)."', address1='".self::esc($d['address1']??'')."', address2='".self::esc($d['address2']??'')."', city='".self::esc($d['city']??'')."', state='".self::esc($d['state']??'')."', postcode='".self::esc($d['postcode']??'')."', hire_date=$hire, active=".(!empty($d['active'])?1:0).", pay_type='$payType', hourly_rate_cents=".JnsChecksManager::cents($d['hourly_rate']??'0').", salary_period_cents=".JnsChecksManager::cents($d['salary_period']??'0').", frequency='$freq', overtime_multiplier_bp=$multBp, overtime_threshold_x100=$threshX100, exempt=".(!empty($d['exempt'])?1:0).", w4_filing_status='$filing', w4_dependents_cents=".JnsChecksManager::cents($d['w4_dependents']??'0').", w4_other_income_cents=".JnsChecksManager::cents($d['w4_other_income']??'0').", w4_deductions_cents=".JnsChecksManager::cents($d['w4_deductions']??'0').", w4_extra_withholding_cents=".JnsChecksManager::cents($d['w4_extra_withholding']??'0').", ssn_last4='".self::esc(substr(preg_replace('/\D/','',(string)($d['ssn_last4']??'')),-4))."', time_clock_employee_id=$tcId, notes='".self::esc($d['notes']??'')."', last_modified=NOW()";
+        $vals="name='".self::esc($name)."', address1='".self::esc($d['address1']??'')."', address2='".self::esc($d['address2']??'')."', city='".self::esc($d['city']??'')."', state='".self::esc($d['state']??'')."', postcode='".self::esc($d['postcode']??'')."', hire_date=$hire, active=".(!empty($d['active'])?1:0).", pay_type='$payType', hourly_rate_cents=".ZenxChecksManager::cents($d['hourly_rate']??'0').", salary_period_cents=".ZenxChecksManager::cents($d['salary_period']??'0').", frequency='$freq', overtime_multiplier_bp=$multBp, overtime_threshold_x100=$threshX100, exempt=".(!empty($d['exempt'])?1:0).", w4_filing_status='$filing', w4_dependents_cents=".ZenxChecksManager::cents($d['w4_dependents']??'0').", w4_other_income_cents=".ZenxChecksManager::cents($d['w4_other_income']??'0').", w4_deductions_cents=".ZenxChecksManager::cents($d['w4_deductions']??'0').", w4_extra_withholding_cents=".ZenxChecksManager::cents($d['w4_extra_withholding']??'0').", ssn_last4='".self::esc(substr(preg_replace('/\D/','',(string)($d['ssn_last4']??'')),-4))."', time_clock_employee_id=$tcId, notes='".self::esc($d['notes']??'')."', last_modified=NOW()";
         $id=(int)($d['employee_id']??0);
         if ($id) {
-            self::q("UPDATE jns_checks_employees SET $vals WHERE employee_id=$id");
-            JnsChecksManager::audit('payroll_employee_edit','employee',$id,['name'=>$name]);
+            self::q("UPDATE zenx_checks_employees SET $vals WHERE employee_id=$id");
+            ZenxChecksManager::audit('payroll_employee_edit','employee',$id,['name'=>$name]);
             return [$id,''];
         }
-        self::q("INSERT INTO jns_checks_employees SET $vals, date_added=NOW()");
+        self::q("INSERT INTO zenx_checks_employees SET $vals, date_added=NOW()");
         $id=(int)$db->Insert_ID();
-        JnsChecksManager::audit('payroll_employee_create','employee',$id,['name'=>$name,'pay_type'=>$payType,'frequency'=>$freq]);
+        ZenxChecksManager::audit('payroll_employee_create','employee',$id,['name'=>$name,'pay_type'=>$payType,'frequency'=>$freq]);
         return [$id,''];
     }
     public static function recurring(int $employeeId): array
     {
-        return self::rows("SELECT * FROM jns_checks_employee_recurring WHERE employee_id=$employeeId ORDER BY kind, recurring_id");
+        return self::rows("SELECT * FROM zenx_checks_employee_recurring WHERE employee_id=$employeeId ORDER BY kind, recurring_id");
     }
     public static function addRecurring(array $d): string
     {
         global $db;
-        if (!JnsChecksManager::canMoney()) return 'Not allowed for your admin profile.';
+        if (!ZenxChecksManager::canMoney()) return 'Not allowed for your admin profile.';
         $empId=(int)($d['employee_id']??0);
         if (!self::employee($empId)) return 'Pick an employee.';
         $kind=($d['kind']??'')==='deduction'?'deduction':'earning';
         $label=trim((string)($d['label']??''));
         if ($label==='') return 'Label is required (e.g. Commission, Health insurance).';
         $calc=($d['calc_type']??'')==='percent'?'percent':'fixed';
-        $start=JnsChecksManager::validDate($d['start_date']??'')?"'".self::esc($d['start_date'])."'":'NULL';
-        $stop=JnsChecksManager::validDate($d['stop_date']??'')?"'".self::esc($d['stop_date'])."'":'NULL';
-        self::q("INSERT INTO jns_checks_employee_recurring (employee_id,kind,label,taxable,pre_tax,calc_type,amount_cents,percent_bp,cap_cents,start_date,stop_date,active,date_added) VALUES ($empId,'$kind','".self::esc($label)."',".(!empty($d['taxable'])?1:0).",".(!empty($d['pre_tax'])?1:0).",'$calc',".JnsChecksManager::cents($d['amount']??'0').",".(int)round(((float)($d['percent']??0))*100).",".JnsChecksManager::cents($d['cap']??'0').",$start,$stop,1,NOW())");
+        $start=ZenxChecksManager::validDate($d['start_date']??'')?"'".self::esc($d['start_date'])."'":'NULL';
+        $stop=ZenxChecksManager::validDate($d['stop_date']??'')?"'".self::esc($d['stop_date'])."'":'NULL';
+        self::q("INSERT INTO zenx_checks_employee_recurring (employee_id,kind,label,taxable,pre_tax,calc_type,amount_cents,percent_bp,cap_cents,start_date,stop_date,active,date_added) VALUES ($empId,'$kind','".self::esc($label)."',".(!empty($d['taxable'])?1:0).",".(!empty($d['pre_tax'])?1:0).",'$calc',".ZenxChecksManager::cents($d['amount']??'0').",".(int)round(((float)($d['percent']??0))*100).",".ZenxChecksManager::cents($d['cap']??'0').",$start,$stop,1,NOW())");
         $id=(int)$db->Insert_ID();
-        JnsChecksManager::audit('payroll_recurring_add','employee',$empId,['recurring_id'=>$id,'kind'=>$kind,'label'=>$label]);
+        ZenxChecksManager::audit('payroll_recurring_add','employee',$empId,['recurring_id'=>$id,'kind'=>$kind,'label'=>$label]);
         return '';
     }
     public static function toggleRecurring(int $recurringId, bool $active): string
     {
-        if (!JnsChecksManager::canMoney()) return 'Not allowed for your admin profile.';
-        self::q("UPDATE jns_checks_employee_recurring SET active=".($active?1:0)." WHERE recurring_id=$recurringId");
-        JnsChecksManager::audit('payroll_recurring_toggle','recurring',$recurringId,['active'=>$active?1:0]);
+        if (!ZenxChecksManager::canMoney()) return 'Not allowed for your admin profile.';
+        self::q("UPDATE zenx_checks_employee_recurring SET active=".($active?1:0)." WHERE recurring_id=$recurringId");
+        ZenxChecksManager::audit('payroll_recurring_toggle','recurring',$recurringId,['active'=>$active?1:0]);
         return '';
     }
 
     // ---------------- Time Clock hours import ----------------
     public static function timeClockEmployees(): array
     {
-        if (!JnsChecksManager::tableExists('jns_time_clock_employees')) return [];
-        return self::rows("SELECT employee_id, name, active FROM jns_time_clock_employees ORDER BY name");
+        if (!ZenxChecksManager::tableExists('zenx_time_clock_employees')) return [];
+        return self::rows("SELECT employee_id, name, active FROM zenx_time_clock_employees ORDER BY name");
     }
     /**
      * Hours from Time Clock for a period. Returns
@@ -96,8 +96,8 @@ class JnsChecksPayroll
     {
         $tcId=(int)($employee['time_clock_employee_id']??0);
         if (!$tcId) return [0,0,['No Time Clock employee linked — enter hours manually.']];
-        if (!JnsChecksManager::tableExists('jns_time_clock_events')) return [0,0,['Optional Time Clock tables are not installed — enter hours manually.']];
-        $events=self::rows("SELECT action, event_at FROM jns_time_clock_events WHERE employee_id=$tcId AND event_at>='$periodStart 00:00:00' AND event_at<='$periodEnd 23:59:59' ORDER BY event_at, event_id");
+        if (!ZenxChecksManager::tableExists('zenx_time_clock_events')) return [0,0,['Optional Time Clock tables are not installed — enter hours manually.']];
+        $events=self::rows("SELECT action, event_at FROM zenx_time_clock_events WHERE employee_id=$tcId AND event_at>='$periodStart 00:00:00' AND event_at<='$periodEnd 23:59:59' ORDER BY event_at, event_id");
         $flags=[]; $open=null; $byWeek=[];
         foreach($events as $ev){
             if ($ev['action']==='in') {
@@ -134,7 +134,7 @@ class JnsChecksPayroll
         $status=$employee['w4_filing_status'];
         $std=self::taxSetting('tax_std_deduction_'.$status.'_cents',1500000);
         $taxableAnnual=max(0,$annual-$std);
-        $brackets=json_decode(JnsChecksManager::zbSetting('tax_federal_brackets_json','{}'),true);
+        $brackets=json_decode(ZenxChecksManager::zbSetting('tax_federal_brackets_json','{}'),true);
         $table=$brackets[$status] ?? $brackets['single'] ?? [];
         $tax=0; $prev=0;
         foreach($table as $row){
@@ -151,7 +151,7 @@ class JnsChecksPayroll
     private static function ytdPrior(int $employeeId, string $payDate, int $excludeItemId=0): array
     {
         $year=(int)substr($payDate,0,4);
-        $r=self::one("SELECT COALESCE(SUM(i.gross_cents),0) gross, COALESCE(SUM(i.taxable_wages_cents),0) taxable, COALESCE(SUM(i.federal_tax_cents),0) fed, COALESCE(SUM(i.ss_wages_cents),0) ss_wages, COALESCE(SUM(i.ss_tax_cents),0) ss_tax, COALESCE(SUM(i.medicare_wages_cents),0) med_wages, COALESCE(SUM(i.medicare_tax_cents),0) med_tax, COALESCE(SUM(i.state_tax_cents),0) state_tax, COALESCE(SUM(i.net_cents),0) net FROM jns_checks_pay_run_items i JOIN jns_checks_pay_runs r ON r.run_id=i.run_id WHERE i.employee_id=$employeeId AND i.status='finalized' AND r.status='finalized' AND YEAR(r.pay_date)=$year AND i.item_id<>$excludeItemId");
+        $r=self::one("SELECT COALESCE(SUM(i.gross_cents),0) gross, COALESCE(SUM(i.taxable_wages_cents),0) taxable, COALESCE(SUM(i.federal_tax_cents),0) fed, COALESCE(SUM(i.ss_wages_cents),0) ss_wages, COALESCE(SUM(i.ss_tax_cents),0) ss_tax, COALESCE(SUM(i.medicare_wages_cents),0) med_wages, COALESCE(SUM(i.medicare_tax_cents),0) med_tax, COALESCE(SUM(i.state_tax_cents),0) state_tax, COALESCE(SUM(i.net_cents),0) net FROM zenx_checks_pay_run_items i JOIN zenx_checks_pay_runs r ON r.run_id=i.run_id WHERE i.employee_id=$employeeId AND i.status='finalized' AND r.status='finalized' AND YEAR(r.pay_date)=$year AND i.item_id<>$excludeItemId");
         return array_map('intval',$r?:[]);
     }
     /**
@@ -160,10 +160,10 @@ class JnsChecksPayroll
      */
     public static function calculateItem(int $itemId): void
     {
-        $item=self::one("SELECT i.*, r.pay_date, r.frequency AS run_frequency FROM jns_checks_pay_run_items i JOIN jns_checks_pay_runs r ON r.run_id=i.run_id WHERE i.item_id=$itemId");
+        $item=self::one("SELECT i.*, r.pay_date, r.frequency AS run_frequency FROM zenx_checks_pay_run_items i JOIN zenx_checks_pay_runs r ON r.run_id=i.run_id WHERE i.item_id=$itemId");
         if (!$item) return;
         $emp=self::employee((int)$item['employee_id']);
-        $lines=self::rows("SELECT * FROM jns_checks_pay_run_lines WHERE item_id=$itemId");
+        $lines=self::rows("SELECT * FROM zenx_checks_pay_run_lines WHERE item_id=$itemId");
         $gross=0;$taxableEarnings=0;$preTax=0;$postTax=0;
         foreach($lines as $l){
             if ($l['kind']==='earning'){ $gross+=(int)$l['amount_cents']; if ($l['taxable']) $taxableEarnings+=(int)$l['amount_cents']; }
@@ -198,34 +198,34 @@ class JnsChecksPayroll
         $futa=(int)round($futaWages*self::taxSetting('tax_futa_rate_bp',60)/10000);
         $suta=(int)round($sutaWages*self::taxSetting('tax_suta_rate_bp',270)/10000);
         $net=$gross-$preTax-$postTax-$fed-$state-$ssTax-$medTax;
-        self::q("UPDATE jns_checks_pay_run_items SET gross_cents=$gross, pre_tax_deductions_cents=$preTax, taxable_wages_cents=$taxable, federal_tax_cents=$fed, state_tax_cents=$state, ss_tax_cents=$ssTax, ss_wages_cents=$ssWages, medicare_tax_cents=$medTax, medicare_wages_cents=$medWages, post_tax_deductions_cents=$postTax, net_cents=$net, employer_ss_cents=$empSs, employer_medicare_cents=$empMed, employer_futa_cents=$futa, employer_suta_cents=$suta, ytd_gross_cents=".($prior['gross']+$gross).", ytd_taxable_cents=".($prior['taxable']+$taxable).", ytd_federal_cents=".($prior['fed']+$fed).", ytd_ss_wages_cents=".($prior['ss_wages']+$ssWages).", ytd_ss_tax_cents=".($prior['ss_tax']+$ssTax).", ytd_medicare_wages_cents=".($prior['med_wages']+$medWages).", ytd_medicare_tax_cents=".($prior['med_tax']+$medTax).", ytd_state_cents=".($prior['state_tax']+$state).", ytd_net_cents=".($prior['net']+$net)." WHERE item_id=$itemId");
+        self::q("UPDATE zenx_checks_pay_run_items SET gross_cents=$gross, pre_tax_deductions_cents=$preTax, taxable_wages_cents=$taxable, federal_tax_cents=$fed, state_tax_cents=$state, ss_tax_cents=$ssTax, ss_wages_cents=$ssWages, medicare_tax_cents=$medTax, medicare_wages_cents=$medWages, post_tax_deductions_cents=$postTax, net_cents=$net, employer_ss_cents=$empSs, employer_medicare_cents=$empMed, employer_futa_cents=$futa, employer_suta_cents=$suta, ytd_gross_cents=".($prior['gross']+$gross).", ytd_taxable_cents=".($prior['taxable']+$taxable).", ytd_federal_cents=".($prior['fed']+$fed).", ytd_ss_wages_cents=".($prior['ss_wages']+$ssWages).", ytd_ss_tax_cents=".($prior['ss_tax']+$ssTax).", ytd_medicare_wages_cents=".($prior['med_wages']+$medWages).", ytd_medicare_tax_cents=".($prior['med_tax']+$medTax).", ytd_state_cents=".($prior['state_tax']+$state).", ytd_net_cents=".($prior['net']+$net)." WHERE item_id=$itemId");
     }
 
     // ---------------- Pay runs ----------------
     public static function runs(): array
     {
-        return self::rows("SELECT r.*, COUNT(i.item_id) AS items, COALESCE(SUM(CASE WHEN i.status<>'void' THEN i.net_cents ELSE 0 END),0) AS net_cents, COALESCE(SUM(CASE WHEN i.status<>'void' THEN i.gross_cents ELSE 0 END),0) AS gross_cents FROM jns_checks_pay_runs r LEFT JOIN jns_checks_pay_run_items i ON i.run_id=r.run_id GROUP BY r.run_id ORDER BY r.pay_date DESC, r.run_id DESC");
+        return self::rows("SELECT r.*, COUNT(i.item_id) AS items, COALESCE(SUM(CASE WHEN i.status<>'void' THEN i.net_cents ELSE 0 END),0) AS net_cents, COALESCE(SUM(CASE WHEN i.status<>'void' THEN i.gross_cents ELSE 0 END),0) AS gross_cents FROM zenx_checks_pay_runs r LEFT JOIN zenx_checks_pay_run_items i ON i.run_id=r.run_id GROUP BY r.run_id ORDER BY r.pay_date DESC, r.run_id DESC");
     }
-    public static function run(int $id){ return self::one("SELECT * FROM jns_checks_pay_runs WHERE run_id=$id"); }
+    public static function run(int $id){ return self::one("SELECT * FROM zenx_checks_pay_runs WHERE run_id=$id"); }
     public static function runItems(int $runId): array
     {
-        return self::rows("SELECT i.*, e.name AS employee_name, e.pay_type, e.frequency AS emp_frequency FROM jns_checks_pay_run_items i JOIN jns_checks_employees e ON e.employee_id=i.employee_id WHERE i.run_id=$runId ORDER BY e.name");
+        return self::rows("SELECT i.*, e.name AS employee_name, e.pay_type, e.frequency AS emp_frequency FROM zenx_checks_pay_run_items i JOIN zenx_checks_employees e ON e.employee_id=i.employee_id WHERE i.run_id=$runId ORDER BY e.name");
     }
-    public static function item(int $id){ return self::one("SELECT i.*, e.name AS employee_name FROM jns_checks_pay_run_items i JOIN jns_checks_employees e ON e.employee_id=i.employee_id WHERE i.item_id=$id"); }
+    public static function item(int $id){ return self::one("SELECT i.*, e.name AS employee_name FROM zenx_checks_pay_run_items i JOIN zenx_checks_employees e ON e.employee_id=i.employee_id WHERE i.item_id=$id"); }
     public static function itemLines(int $itemId): array
     {
-        return self::rows("SELECT * FROM jns_checks_pay_run_lines WHERE item_id=$itemId ORDER BY sort_order, line_id");
+        return self::rows("SELECT * FROM zenx_checks_pay_run_lines WHERE item_id=$itemId ORDER BY sort_order, line_id");
     }
     public static function createRun(int $accountId, string $start, string $end, string $payDate, string $frequency): array
     {
         global $db;
-        if (!JnsChecksManager::canMoney()) return [0,'Not allowed for your admin profile.'];
-        if (!JnsChecksManager::account($accountId)) return [0,'Pick a bank account.'];
-        foreach([$start,$end,$payDate] as $d) if (!JnsChecksManager::validDate($d)) return [0,'Enter period start, period end and pay date.'];
+        if (!ZenxChecksManager::canMoney()) return [0,'Not allowed for your admin profile.'];
+        if (!ZenxChecksManager::account($accountId)) return [0,'Pick a bank account.'];
+        foreach([$start,$end,$payDate] as $d) if (!ZenxChecksManager::validDate($d)) return [0,'Enter period start, period end and pay date.'];
         if ($end<$start) return [0,'Period end is before period start.'];
-        self::q("INSERT INTO jns_checks_pay_runs (account_id,period_start,period_end,pay_date,frequency,status,created_by_admin_id,date_added) VALUES ($accountId,'$start','$end','$payDate','".self::esc($frequency)."','draft',".JnsChecksManager::currentAdmin()['id'].",NOW())");
+        self::q("INSERT INTO zenx_checks_pay_runs (account_id,period_start,period_end,pay_date,frequency,status,created_by_admin_id,date_added) VALUES ($accountId,'$start','$end','$payDate','".self::esc($frequency)."','draft',".ZenxChecksManager::currentAdmin()['id'].",NOW())");
         $id=(int)$db->Insert_ID();
-        JnsChecksManager::audit('payroll_run_create','pay_run',$id,['period'=>"$start to $end",'pay_date'=>$payDate]);
+        ZenxChecksManager::audit('payroll_run_create','pay_run',$id,['period'=>"$start to $end",'pay_date'=>$payDate]);
         return [$id,''];
     }
     /**
@@ -237,23 +237,23 @@ class JnsChecksPayroll
     public static function addItem(int $runId, int $employeeId, array $opts=[]): array
     {
         global $db;
-        if (!JnsChecksManager::canMoney()) return [0,'Not allowed for your admin profile.',[]];
+        if (!ZenxChecksManager::canMoney()) return [0,'Not allowed for your admin profile.',[]];
         $run=self::run($runId); if (!$run) return [0,'Pay run not found.',[]];
         if ($run['status']!=='draft') return [0,'This run is '.$run['status'].' — items can only change on a draft run.',[]];
         $emp=self::employee($employeeId); if (!$emp) return [0,'Employee not found.',[]];
-        if (self::one("SELECT item_id FROM jns_checks_pay_run_items WHERE run_id=$runId AND employee_id=$employeeId")) return [0,$emp['name'].' is already on this run.',[]];
+        if (self::one("SELECT item_id FROM zenx_checks_pay_run_items WHERE run_id=$runId AND employee_id=$employeeId")) return [0,$emp['name'].' is already on this run.',[]];
         $flags=[];
         $regX100=(int)round(((float)($opts['hours_regular']??0))*100);
         $otX100=(int)round(((float)($opts['hours_overtime']??0))*100);
         if (!empty($opts['import_hours'])) {
             [$regX100,$otX100,$flags]=self::importHours($emp,$run['period_start'],$run['period_end']);
         }
-        self::q("INSERT INTO jns_checks_pay_run_items (run_id,employee_id,hours_regular_x100,hours_overtime_x100,status,date_added) VALUES ($runId,$employeeId,$regX100,$otX100,'draft',NOW())");
+        self::q("INSERT INTO zenx_checks_pay_run_items (run_id,employee_id,hours_regular_x100,hours_overtime_x100,status,date_added) VALUES ($runId,$employeeId,$regX100,$otX100,'draft',NOW())");
         $itemId=(int)$db->Insert_ID();
         $sort=0;
         $addLine=function($kind,$label,$cents,$taxable=1,$preTax=0,$hoursX100=0,$rateCents=0) use ($itemId,&$sort){
             $sort++;
-            self::q("INSERT INTO jns_checks_pay_run_lines (item_id,kind,label,amount_cents,taxable,pre_tax,hours_x100,rate_cents,sort_order) VALUES ($itemId,'$kind','".self::esc($label)."',$cents,".($taxable?1:0).",".($preTax?1:0).",$hoursX100,$rateCents,$sort)");
+            self::q("INSERT INTO zenx_checks_pay_run_lines (item_id,kind,label,amount_cents,taxable,pre_tax,hours_x100,rate_cents,sort_order) VALUES ($itemId,'$kind','".self::esc($label)."',$cents,".($taxable?1:0).",".($preTax?1:0).",$hoursX100,$rateCents,$sort)");
         };
         // base earnings
         if ($emp['pay_type']==='salary') {
@@ -291,23 +291,23 @@ class JnsChecksPayroll
         if (!empty($opts['other_cents'])) $addLine('earning',(string)($opts['other_label']?:'Other earnings'),(int)$opts['other_cents'],!empty($opts['other_taxable'])?1:0,0);
         if (!empty($opts['extra_deduction_cents'])) $addLine('deduction',(string)($opts['extra_deduction_label']?:'Other deduction'),(int)$opts['extra_deduction_cents'],0,!empty($opts['extra_deduction_pre_tax'])?1:0);
         self::calculateItem($itemId);
-        JnsChecksManager::audit('payroll_item_add','pay_run_item',$itemId,['run_id'=>$runId,'employee_id'=>$employeeId,'hours_regular_x100'=>$regX100,'hours_overtime_x100'=>$otX100,'flags'=>$flags]);
+        ZenxChecksManager::audit('payroll_item_add','pay_run_item',$itemId,['run_id'=>$runId,'employee_id'=>$employeeId,'hours_regular_x100'=>$regX100,'hours_overtime_x100'=>$otX100,'flags'=>$flags]);
         return [$itemId,'',$flags];
     }
     public static function removeItem(int $itemId): string
     {
-        if (!JnsChecksManager::canMoney()) return 'Not allowed for your admin profile.';
+        if (!ZenxChecksManager::canMoney()) return 'Not allowed for your admin profile.';
         $item=self::item($itemId); if (!$item) return 'Item not found.';
         $run=self::run((int)$item['run_id']);
         if ($run['status']!=='draft') return 'Only draft-run items can be removed.';
-        self::q("DELETE FROM jns_checks_pay_run_lines WHERE item_id=$itemId");
-        self::q("DELETE FROM jns_checks_pay_run_items WHERE item_id=$itemId");
-        JnsChecksManager::audit('payroll_item_remove','pay_run_item',$itemId,['run_id'=>(int)$item['run_id']]);
+        self::q("DELETE FROM zenx_checks_pay_run_lines WHERE item_id=$itemId");
+        self::q("DELETE FROM zenx_checks_pay_run_items WHERE item_id=$itemId");
+        ZenxChecksManager::audit('payroll_item_remove','pay_run_item',$itemId,['run_id'=>(int)$item['run_id']]);
         return '';
     }
     public static function runTotals(int $runId): array
     {
-        $r=self::one("SELECT COALESCE(SUM(gross_cents),0) gross, COALESCE(SUM(net_cents),0) net, COALESCE(SUM(federal_tax_cents),0) fed, COALESCE(SUM(state_tax_cents),0) state_tax, COALESCE(SUM(ss_tax_cents),0) ss, COALESCE(SUM(medicare_tax_cents),0) med, COALESCE(SUM(employer_ss_cents),0) emp_ss, COALESCE(SUM(employer_medicare_cents),0) emp_med, COALESCE(SUM(employer_futa_cents),0) futa, COALESCE(SUM(employer_suta_cents),0) suta, COALESCE(SUM(pre_tax_deductions_cents),0) pre_tax, COALESCE(SUM(post_tax_deductions_cents),0) post_tax FROM jns_checks_pay_run_items WHERE run_id=$runId AND status<>'void'");
+        $r=self::one("SELECT COALESCE(SUM(gross_cents),0) gross, COALESCE(SUM(net_cents),0) net, COALESCE(SUM(federal_tax_cents),0) fed, COALESCE(SUM(state_tax_cents),0) state_tax, COALESCE(SUM(ss_tax_cents),0) ss, COALESCE(SUM(medicare_tax_cents),0) med, COALESCE(SUM(employer_ss_cents),0) emp_ss, COALESCE(SUM(employer_medicare_cents),0) emp_med, COALESCE(SUM(employer_futa_cents),0) futa, COALESCE(SUM(employer_suta_cents),0) suta, COALESCE(SUM(pre_tax_deductions_cents),0) pre_tax, COALESCE(SUM(post_tax_deductions_cents),0) post_tax FROM zenx_checks_pay_run_items WHERE run_id=$runId AND status<>'void'");
         $t=array_map('intval',$r?:[]);
         $t['tax_liability_cents']=($t['fed']??0)+($t['state_tax']??0)+($t['ss']??0)+($t['med']??0)+($t['emp_ss']??0)+($t['emp_med']??0)+($t['futa']??0)+($t['suta']??0);
         return $t;
@@ -319,7 +319,7 @@ class JnsChecksPayroll
      */
     public static function previewItems(int $runId): array
     {
-        if (!JnsChecksManager::canMoney()) return [[],'Not allowed for your admin profile.'];
+        if (!ZenxChecksManager::canMoney()) return [[],'Not allowed for your admin profile.'];
         $run=self::run($runId); if (!$run) return [[],'Pay run not found.'];
         if ($run['status']!=='draft') return [[],'This run is already '.$run['status'].' — open the payroll check PDF instead of previewing.'];
         $items=array_values(array_filter(self::runItems($runId),fn($i)=>$i['status']!=='void'));
@@ -336,7 +336,7 @@ class JnsChecksPayroll
     public static function finalizeRun(int $runId, int $startCheck=0): array
     {
         global $db;
-        if (!JnsChecksManager::canMoney()) return [[],'Not allowed for your admin profile.'];
+        if (!ZenxChecksManager::canMoney()) return [[],'Not allowed for your admin profile.'];
         $run=self::run($runId); if (!$run) return [[],'Pay run not found.'];
         if ($run['status']!=='draft') return [[],'This run is already '.$run['status'].'.'];
         $items=self::runItems($runId);
@@ -344,73 +344,73 @@ class JnsChecksPayroll
         if (!$items) return [[],'Add at least one employee before finalizing.'];
         foreach($items as $i){ self::calculateItem((int)$i['item_id']); }
         $items=self::runItems($runId);
-        $acct=JnsChecksManager::account((int)$run['account_id']);
+        $acct=ZenxChecksManager::account((int)$run['account_id']);
         $checkNo=$startCheck>0?$startCheck:(int)$acct['next_check_number'];
         // validate numbers free in payments + register
         $n=$checkNo;
         foreach($items as $i){
             if ((int)$i['net_cents']<=0) return [[],'Net pay for '.$i['employee_name'].' is not positive — fix the item before finalizing.'];
-            if (self::one("SELECT payment_id FROM jns_checks_payments WHERE account_id=".(int)$run['account_id']." AND check_number=$n")
-             || self::one("SELECT entry_id FROM jns_checks_register_entries WHERE account_id=".(int)$run['account_id']." AND check_number=$n"))
+            if (self::one("SELECT payment_id FROM zenx_checks_payments WHERE account_id=".(int)$run['account_id']." AND check_number=$n")
+             || self::one("SELECT entry_id FROM zenx_checks_register_entries WHERE account_id=".(int)$run['account_id']." AND check_number=$n"))
                 return [[],'Check number '.$n.' was already used (never reused).'];
             $n++;
         }
         $ids=[];
         foreach($items as $i){
             $memo='Payroll '.$run['period_start'].' to '.$run['period_end'];
-            self::q("INSERT INTO jns_checks_register_entries (account_id,entry_date,type,payee_or_source,memo,amount_cents,check_number,payment_id,source_ref,status,created_by_admin_id,date_added) VALUES (".(int)$run['account_id'].",'".$run['pay_date']."','check','".self::esc($i['employee_name'])."','".self::esc($memo)."',".(-(int)$i['net_cents']).",$checkNo,NULL,'payroll-item-".(int)$i['item_id']."','uncleared',".JnsChecksManager::currentAdmin()['id'].",NOW())");
+            self::q("INSERT INTO zenx_checks_register_entries (account_id,entry_date,type,payee_or_source,memo,amount_cents,check_number,payment_id,source_ref,status,created_by_admin_id,date_added) VALUES (".(int)$run['account_id'].",'".$run['pay_date']."','check','".self::esc($i['employee_name'])."','".self::esc($memo)."',".(-(int)$i['net_cents']).",$checkNo,NULL,'payroll-item-".(int)$i['item_id']."','uncleared',".ZenxChecksManager::currentAdmin()['id'].",NOW())");
             $entryId=(int)$db->Insert_ID();
-            self::q("UPDATE jns_checks_pay_run_items SET status='finalized', check_number=$checkNo, register_entry_id=$entryId WHERE item_id=".(int)$i['item_id']);
-            JnsChecksManager::audit('payroll_check_issue','pay_run_item',(int)$i['item_id'],['check_number'=>$checkNo,'net_cents'=>(int)$i['net_cents'],'employee'=>$i['employee_name']]);
+            self::q("UPDATE zenx_checks_pay_run_items SET status='finalized', check_number=$checkNo, register_entry_id=$entryId WHERE item_id=".(int)$i['item_id']);
+            ZenxChecksManager::audit('payroll_check_issue','pay_run_item',(int)$i['item_id'],['check_number'=>$checkNo,'net_cents'=>(int)$i['net_cents'],'employee'=>$i['employee_name']]);
             $ids[]=(int)$i['item_id']; $checkNo++;
         }
-        self::q("UPDATE jns_checks_bank_accounts SET next_check_number=".max((int)$acct['next_check_number'],$checkNo)." WHERE account_id=".(int)$run['account_id']);
-        self::q("UPDATE jns_checks_pay_runs SET status='finalized', finalized_by=".JnsChecksManager::currentAdmin()['id'].", finalized_at=NOW() WHERE run_id=$runId");
-        JnsChecksManager::audit('payroll_run_finalize','pay_run',$runId,['items'=>count($ids),'totals'=>self::runTotals($runId)]);
+        self::q("UPDATE zenx_checks_bank_accounts SET next_check_number=".max((int)$acct['next_check_number'],$checkNo)." WHERE account_id=".(int)$run['account_id']);
+        self::q("UPDATE zenx_checks_pay_runs SET status='finalized', finalized_by=".ZenxChecksManager::currentAdmin()['id'].", finalized_at=NOW() WHERE run_id=$runId");
+        ZenxChecksManager::audit('payroll_run_finalize','pay_run',$runId,['items'=>count($ids),'totals'=>self::runTotals($runId)]);
         return [$ids,''];
     }
     /** Void one payroll check; reopens the item for reissue. */
     public static function voidPayrollCheck(int $itemId, string $reason): string
     {
-        if (!JnsChecksManager::canMoney()) return 'Not allowed for your admin profile.';
+        if (!ZenxChecksManager::canMoney()) return 'Not allowed for your admin profile.';
         if (trim($reason)==='') return 'A void reason is required.';
         $item=self::item($itemId); if (!$item) return 'Payroll item not found.';
         if ($item['status']!=='finalized') return 'Only a finalized payroll check can be voided.';
         if ($item['register_entry_id']) {
-            $e=self::one("SELECT * FROM jns_checks_register_entries WHERE entry_id=".(int)$item['register_entry_id']);
+            $e=self::one("SELECT * FROM zenx_checks_register_entries WHERE entry_id=".(int)$item['register_entry_id']);
             if ($e && $e['reconciliation_id']) {
-                $rec=JnsChecksRecon::recon((int)$e['reconciliation_id']);
+                $rec=ZenxChecksRecon::recon((int)$e['reconciliation_id']);
                 if ($rec && $rec['status']==='balanced') return 'This payroll check cleared a finalized reconciliation — reopen that reconciliation first.';
             }
-            self::q("UPDATE jns_checks_register_entries SET status='void', reconciliation_id=NULL WHERE entry_id=".(int)$item['register_entry_id']);
+            self::q("UPDATE zenx_checks_register_entries SET status='void', reconciliation_id=NULL WHERE entry_id=".(int)$item['register_entry_id']);
         }
-        self::q("UPDATE jns_checks_pay_run_items SET status='void', void_reason='".self::esc($reason)."' WHERE item_id=$itemId");
-        JnsChecksManager::audit('payroll_check_void','pay_run_item',$itemId,['check_number'=>$item['check_number'],'reason'=>$reason]);
+        self::q("UPDATE zenx_checks_pay_run_items SET status='void', void_reason='".self::esc($reason)."' WHERE item_id=$itemId");
+        ZenxChecksManager::audit('payroll_check_void','pay_run_item',$itemId,['check_number'=>$item['check_number'],'reason'=>$reason]);
         return '';
     }
     /** Reissue a voided payroll item with the next check number. Returns [new_check,error] */
     public static function reissuePayrollCheck(int $itemId): array
     {
         global $db;
-        if (!JnsChecksManager::canMoney()) return [0,'Not allowed for your admin profile.'];
+        if (!ZenxChecksManager::canMoney()) return [0,'Not allowed for your admin profile.'];
         $item=self::item($itemId); if (!$item) return [0,'Payroll item not found.'];
         if ($item['status']!=='void') return [0,'Void the payroll check first, then reissue.'];
         $run=self::run((int)$item['run_id']);
-        $acct=JnsChecksManager::account((int)$run['account_id']);
+        $acct=ZenxChecksManager::account((int)$run['account_id']);
         $checkNo=(int)$acct['next_check_number'];
-        while (self::one("SELECT payment_id FROM jns_checks_payments WHERE account_id=".(int)$run['account_id']." AND check_number=$checkNo")
-            || self::one("SELECT entry_id FROM jns_checks_register_entries WHERE account_id=".(int)$run['account_id']." AND check_number=$checkNo")) $checkNo++;
+        while (self::one("SELECT payment_id FROM zenx_checks_payments WHERE account_id=".(int)$run['account_id']." AND check_number=$checkNo")
+            || self::one("SELECT entry_id FROM zenx_checks_register_entries WHERE account_id=".(int)$run['account_id']." AND check_number=$checkNo")) $checkNo++;
         $memo='Payroll '.$run['period_start'].' to '.$run['period_end'].' (reissue)';
-        self::q("INSERT INTO jns_checks_register_entries (account_id,entry_date,type,payee_or_source,memo,amount_cents,check_number,payment_id,source_ref,status,created_by_admin_id,date_added) VALUES (".(int)$run['account_id'].",'".JnsChecksManager::today()."','check','".self::esc($item['employee_name'])."','".self::esc($memo)."',".(-(int)$item['net_cents']).",$checkNo,NULL,'payroll-item-$itemId','uncleared',".JnsChecksManager::currentAdmin()['id'].",NOW())");
+        self::q("INSERT INTO zenx_checks_register_entries (account_id,entry_date,type,payee_or_source,memo,amount_cents,check_number,payment_id,source_ref,status,created_by_admin_id,date_added) VALUES (".(int)$run['account_id'].",'".ZenxChecksManager::today()."','check','".self::esc($item['employee_name'])."','".self::esc($memo)."',".(-(int)$item['net_cents']).",$checkNo,NULL,'payroll-item-$itemId','uncleared',".ZenxChecksManager::currentAdmin()['id'].",NOW())");
         $entryId=(int)$db->Insert_ID();
-        self::q("UPDATE jns_checks_pay_run_items SET status='finalized', check_number=$checkNo, register_entry_id=$entryId, void_reason='' WHERE item_id=$itemId");
-        self::q("UPDATE jns_checks_bank_accounts SET next_check_number=".($checkNo+1)." WHERE account_id=".(int)$run['account_id']);
-        JnsChecksManager::audit('payroll_check_reissue','pay_run_item',$itemId,['check_number'=>$checkNo]);
+        self::q("UPDATE zenx_checks_pay_run_items SET status='finalized', check_number=$checkNo, register_entry_id=$entryId, void_reason='' WHERE item_id=$itemId");
+        self::q("UPDATE zenx_checks_bank_accounts SET next_check_number=".($checkNo+1)." WHERE account_id=".(int)$run['account_id']);
+        ZenxChecksManager::audit('payroll_check_reissue','pay_run_item',$itemId,['check_number'=>$checkNo]);
         return [$checkNo,''];
     }
     public static function ytdByEmployee(int $year): array
     {
-        return self::rows("SELECT e.employee_id, e.name, COALESCE(SUM(i.gross_cents),0) gross, COALESCE(SUM(i.taxable_wages_cents),0) taxable, COALESCE(SUM(i.federal_tax_cents),0) fed, COALESCE(SUM(i.ss_wages_cents),0) ss_wages, COALESCE(SUM(i.ss_tax_cents),0) ss_tax, COALESCE(SUM(i.medicare_wages_cents),0) med_wages, COALESCE(SUM(i.medicare_tax_cents),0) med_tax, COALESCE(SUM(i.state_tax_cents),0) state_tax, COALESCE(SUM(i.net_cents),0) net FROM jns_checks_employees e LEFT JOIN jns_checks_pay_run_items i ON i.employee_id=e.employee_id AND i.status='finalized' LEFT JOIN jns_checks_pay_runs r ON r.run_id=i.run_id AND r.status='finalized' AND YEAR(r.pay_date)=$year GROUP BY e.employee_id ORDER BY e.name");
+        return self::rows("SELECT e.employee_id, e.name, COALESCE(SUM(i.gross_cents),0) gross, COALESCE(SUM(i.taxable_wages_cents),0) taxable, COALESCE(SUM(i.federal_tax_cents),0) fed, COALESCE(SUM(i.ss_wages_cents),0) ss_wages, COALESCE(SUM(i.ss_tax_cents),0) ss_tax, COALESCE(SUM(i.medicare_wages_cents),0) med_wages, COALESCE(SUM(i.medicare_tax_cents),0) med_tax, COALESCE(SUM(i.state_tax_cents),0) state_tax, COALESCE(SUM(i.net_cents),0) net FROM zenx_checks_employees e LEFT JOIN zenx_checks_pay_run_items i ON i.employee_id=e.employee_id AND i.status='finalized' LEFT JOIN zenx_checks_pay_runs r ON r.run_id=i.run_id AND r.status='finalized' AND YEAR(r.pay_date)=$year GROUP BY e.employee_id ORDER BY e.name");
     }
     public static function csvData(string $report, array $params): array
     {
@@ -418,16 +418,19 @@ class JnsChecksPayroll
         $year=(int)($params['year']??date('Y'));
         if ($report==='payroll_register') {
             $rows=[['Pay date','Period start','Period end','Employee','Check #','Gross','Pre-tax deductions','Taxable wages','Federal (estimate)','State','Social Security','Medicare','Post-tax deductions','Net']];
-            $items=self::rows("SELECT r.pay_date,r.period_start,r.period_end,e.name,i.* FROM jns_checks_pay_run_items i JOIN jns_checks_pay_runs r ON r.run_id=i.run_id JOIN jns_checks_employees e ON e.employee_id=i.employee_id WHERE i.status='finalized' AND r.status='finalized' AND YEAR(r.pay_date)=$year ORDER BY r.pay_date,e.name");
+            $items=self::rows("SELECT r.pay_date,r.period_start,r.period_end,e.name,i.* FROM zenx_checks_pay_run_items i JOIN zenx_checks_pay_runs r ON r.run_id=i.run_id JOIN zenx_checks_employees e ON e.employee_id=i.employee_id WHERE i.status='finalized' AND r.status='finalized' AND YEAR(r.pay_date)=$year ORDER BY r.pay_date,e.name");
             foreach($items as $i) $rows[]=[$i['pay_date'],$i['period_start'],$i['period_end'],$i['name'],$i['check_number'],$d($i['gross_cents']),$d($i['pre_tax_deductions_cents']),$d($i['taxable_wages_cents']),$d($i['federal_tax_cents']),$d($i['state_tax_cents']),$d($i['ss_tax_cents']),$d($i['medicare_tax_cents']),$d($i['post_tax_deductions_cents']),$d($i['net_cents'])];
             return ['zen-books-payroll-register-'.$year.'.csv',$rows];
         }
         if ($report==='w2') {
             $rows=[['Employee','SSN last 4','Year','Box 1 Wages','Box 2 Federal withheld','Box 3 SS wages','Box 4 SS tax','Box 5 Medicare wages','Box 6 Medicare tax','Box 16 State wages','Box 17 State tax','Note']];
-            $emps=self::rows("SELECT e.*, COALESCE(SUM(i.taxable_wages_cents),0) taxable, COALESCE(SUM(i.federal_tax_cents),0) fed, COALESCE(SUM(i.ss_wages_cents),0) ss_wages, COALESCE(SUM(i.ss_tax_cents),0) ss_tax, COALESCE(SUM(i.medicare_wages_cents),0) med_wages, COALESCE(SUM(i.medicare_tax_cents),0) med_tax, COALESCE(SUM(i.state_tax_cents),0) state_tax FROM jns_checks_employees e LEFT JOIN jns_checks_pay_run_items i ON i.employee_id=e.employee_id AND i.status='finalized' LEFT JOIN jns_checks_pay_runs r ON r.run_id=i.run_id AND r.status='finalized' AND YEAR(r.pay_date)=$year GROUP BY e.employee_id ORDER BY e.name");
+            $emps=self::rows("SELECT e.*, COALESCE(SUM(i.taxable_wages_cents),0) taxable, COALESCE(SUM(i.federal_tax_cents),0) fed, COALESCE(SUM(i.ss_wages_cents),0) ss_wages, COALESCE(SUM(i.ss_tax_cents),0) ss_tax, COALESCE(SUM(i.medicare_wages_cents),0) med_wages, COALESCE(SUM(i.medicare_tax_cents),0) med_tax, COALESCE(SUM(i.state_tax_cents),0) state_tax FROM zenx_checks_employees e LEFT JOIN zenx_checks_pay_run_items i ON i.employee_id=e.employee_id AND i.status='finalized' LEFT JOIN zenx_checks_pay_runs r ON r.run_id=i.run_id AND r.status='finalized' AND YEAR(r.pay_date)=$year GROUP BY e.employee_id ORDER BY e.name");
             foreach($emps as $e) $rows[]=[$e['name'],$e['ssn_last4'],$year,$d($e['taxable']),$d($e['fed']),$d($e['ss_wages']),$d($e['ss_tax']),$d($e['med_wages']),$d($e['med_tax']),$d($e['taxable']),$d($e['state_tax']),'For your accountant to prepare W-2s — verify before filing'];
             return ['zen-books-w2-data-'.$year.'.csv',$rows];
         }
         return ['zen-books.csv',[['Unknown report']]];
     }
 }
+
+// Legacy class alias for cross-plugin/template references (dual-read).
+if (!class_exists('JnsChecksPayroll', false)) class_alias('ZenxChecksPayroll', 'JnsChecksPayroll');

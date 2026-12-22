@@ -6,3 +6,5 @@ from protected to var, and guards the get_magic_quotes_runtime() call so it
 runs on PHP 8. Font definition files are stock FPDF 1.81.
 Used by Zen Books to generate check/payroll PDFs. See LICENSE.txt.
 Core font definition files are in font/.
+
+Local change (zenX Zen Books): imagedestroy() is only called below PHP 8.5, where it is not deprecated.
