@@ -1,4 +1,5 @@
 <?php
+if (!defined('IS_ADMIN_FLAG') && PHP_SAPI !== 'cli') { die('Illegal Access'); }
 /** Zen Books (ZenxChecks) Phases 1-3 manager. Money = integer cents. MyISAM. */
 class ZenxChecksManager
 {

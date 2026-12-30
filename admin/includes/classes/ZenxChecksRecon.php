@@ -1,4 +1,5 @@
 <?php
+if (!defined('IS_ADMIN_FLAG') && PHP_SAPI !== 'cli') { die('Illegal Access'); }
 /** Zen Books Phase 2: reconciliation, statement upload/matching, reports.
  * Money = integer cents. Nothing auto-clears silently: matches are suggestions
  * until a human confirms. Statement files live outside the web root. */

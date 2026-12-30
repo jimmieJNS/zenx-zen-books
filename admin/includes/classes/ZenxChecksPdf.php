@@ -1,4 +1,5 @@
 <?php
+if (!defined('IS_ADMIN_FLAG') && PHP_SAPI !== 'cli') { die('Illegal Access'); }
 /** Zen Books check PDFs. Pre-printed MICR/name stock assumed; module prints
  * variable fields only. Styles: voucher_top (default), voucher_middle,
  * voucher_bottom, three_per_page, standard_top, wallet.

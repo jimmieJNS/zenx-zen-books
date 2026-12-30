@@ -1,4 +1,5 @@
 <?php
+if (!defined('IS_ADMIN_FLAG') && !is_file('includes/application_top.php')) { die('Illegal Access'); }
 /** Zen Books — bills, checks, register, reconciliation, reports, payroll. Admin only. */
 require 'includes/application_top.php';
 global $db, $messageStack;
@@ -60,12 +61,12 @@ function zb_token(){ global $messageStack;
         zen_redirect(zen_href_link(FILENAME_ZENX_CHECKS));
     } }
 function zb_url($view,$extra=''){ return zen_href_link(FILENAME_ZENX_CHECKS,'view='.$view.($extra?'&'.$extra:'')); }
-/** zenX Remote Check is a standalone plugin; when it is installed and
- * enabled, Zen Books shows a Remote Check tab that connects to it.
+/** zenX Check Generator is a standalone plugin; when it is installed and
+ * enabled, Zen Books shows a Check Generator tab that connects to it.
  * When it is not installed, Zen Books is unchanged (no tab, no tables). */
 function zb_remote_check_page(){
     // Admin page filename of the connected plugin, or null. The renamed
-    // Remote Check wins; the pre-rename Check Composer is used only when
+    // Check Generator wins; the pre-rename Check Composer is used only when
     // it is the one installed, and links then go to its own page.
     global $db;
     static $page=false;
@@ -668,7 +669,7 @@ if (!$zbCanMoney) $tabs=array_intersect_key($tabs,array_flip(['bills','vendors']
 if ($zbCanMoney && zb_remote_check_installed()) {
     $zbAwaiting=zb_remote_check_awaiting();
     $tabs=array_slice($tabs,0,8,true)
-        + ['remote'=>'Remote Check' . ($zbAwaiting>0 ? ' ('.$zbAwaiting.')' : '')]
+        + ['remote'=>'Check Generator' . ($zbAwaiting>0 ? ' ('.$zbAwaiting.')' : '')]
         + array_slice($tabs,8,null,true);
 }
 if ($zbCanMoney && zb_melio_installed()) {
@@ -809,11 +810,11 @@ body.zenx-admin-skin.zenx-dark .zb-unsaved{color:#fde68a;background:#4a3a17}
 <?php if ($view==='restricted'): ?><div class="zb-card"><h2>Restricted to allowed admin profiles</h2><p>This view is not available to your admin profile. You can view and enter bills and vendors; bank balances, store profit, the register and bill-attachment downloads require an allow-listed profile (Settings &gt; Allowed admin profile ids).</p><p><a href="<?php echo zb_url('bills'); ?>"><button type="button">Go to Bills</button></a></p></div>
 <?php endif; ?>
 <?php if ($zbCanMoney && $view==='dashboard' && zb_remote_check_installed()): $zbAwaiting=zb_remote_check_awaiting(); ?>
-<div class="zb-card"><h3>Remote Check</h3>
+<div class="zb-card"><h3>Check Generator</h3>
 <p><?php echo $zbAwaiting; ?> order<?php echo $zbAwaiting===1?'':'s'; ?> awaiting check payment.
 Print remotely created checks (demand drafts), track deposit/clearance, Quick/Single/Recurring drafts,
-Clients/Banks/Payees, alignment and printing — in the standalone zenX Remote Check plugin, connected here.</p>
-<p><a href="<?php echo zb_remote_check_url('dashboard'); ?>"><button type="button">Open Remote Check</button></a>
+Clients/Banks/Payees, alignment and printing — in the standalone zenX Check Generator plugin, connected here.</p>
+<p><a href="<?php echo zb_remote_check_url('dashboard'); ?>"><button type="button">Open Check Generator</button></a>
 <a href="<?php echo zb_remote_check_url('queue'); ?>"><button type="button">Awaiting queue<?php echo $zbAwaiting>0?' ('.$zbAwaiting.')':''; ?></button></a>
 <a href="<?php echo zb_remote_check_url('quick'); ?>"><button type="button">Quick Check</button></a></p></div>
 <?php endif; ?>

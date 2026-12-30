@@ -1,4 +1,5 @@
 <?php
+if (!defined('IS_ADMIN_FLAG') && PHP_SAPI !== 'cli') { die('Illegal Access'); }
 /** Zen Books Phase 3: proper W-2 payroll. Employees paid in their own names.
  * Money = integer cents. Federal withholding is a configurable percentage-method
  * ESTIMATE (seeded defaults) — verify with your accountant / IRS Pub 15-T before real use.

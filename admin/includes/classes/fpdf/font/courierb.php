@@ -1,4 +1,5 @@
 <?php
+if (!defined('IS_ADMIN_FLAG') && PHP_SAPI !== 'cli') { die('Illegal Access'); }
 $type = 'Core';
 $name = 'Courier-Bold';
 $up = -100;

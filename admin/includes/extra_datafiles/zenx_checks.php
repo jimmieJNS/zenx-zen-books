@@ -1,4 +1,5 @@
 <?php
+if (!defined('IS_ADMIN_FLAG') && PHP_SAPI !== 'cli') { die('Illegal Access'); }
 if (!defined('FILENAME_ZENX_CHECKS')) define('FILENAME_ZENX_CHECKS', 'zenx_checks');
 // Legacy alias for cross-plugin/template references (dual-read).
 if (!defined('FILENAME_JNS_CHECKS')) define('FILENAME_JNS_CHECKS', 'zenx_checks');
