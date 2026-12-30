@@ -110,7 +110,7 @@ class ScriptedInstaller extends ScriptedInstallBase
                 }
             } elseif ($cur === 'zenx_checks_settings') {
                 // Seed keys only, and tax/style values still at defaults.
-                $seedKeys = ['statement_retention_months','tax_ss_rate_bp','tax_ss_wage_base_cents','tax_medicare_rate_bp','tax_medicare_additional_rate_bp','tax_medicare_additional_threshold_cents','tax_futa_rate_bp','tax_futa_wage_base_cents','tax_suta_rate_bp','tax_suta_wage_base_cents','tax_state_rate_bp','tax_std_deduction_single_cents','tax_std_deduction_married_cents','tax_std_deduction_head_cents','tax_federal_brackets_json','timezone','service_model_prefix','excluded_order_status_ids','tax_year_note'];
+                $seedKeys = ['statement_retention_months','tax_ss_rate_bp','tax_ss_wage_base_cents','tax_medicare_rate_bp','tax_medicare_additional_rate_bp','tax_medicare_additional_threshold_cents','tax_futa_rate_bp','tax_futa_wage_base_cents','tax_suta_rate_bp','tax_suta_wage_base_cents','tax_state_rate_bp','tax_std_deduction_single_cents','tax_std_deduction_married_cents','tax_std_deduction_head_cents','tax_federal_brackets_json','timezone','service_model_prefix','labor_model_prefixes','labor_models','labor_installer_rates','excluded_order_status_ids','tax_year_note'];
                 $rows = $db->Execute("SELECT setting_key, setting_value FROM `" . $table . "`");
                 while (!$rows->EOF) {
                     $k = (string)$rows->fields['setting_key'];
@@ -198,7 +198,7 @@ class ScriptedInstaller extends ScriptedInstallBase
         $db->Execute("INSERT IGNORE INTO " . TABLE_ADMIN_PAGES_TO_PROFILES . " (profile_id, page_key) VALUES (1, 'toolsZenxChecks')");
         parent::executeInstall();
     }
-    protected function executeUpgrade($oldVersion)
+    protected function executeUpgrade($oldVersion = null)
     {
         $this->migrateRenamedPlugin();
         $this->zenxRenameLegacyTables();

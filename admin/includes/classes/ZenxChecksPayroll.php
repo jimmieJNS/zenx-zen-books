@@ -9,6 +9,7 @@ class ZenxChecksPayroll
     private static function rows($s){ return ZenxChecksManager::dbRows($s); }
     private static function one($s){ return ZenxChecksManager::dbOne($s); }
     private static function esc($s){ return ZenxChecksManager::esc($s); }
+    private static function cut($v,int $max): string { return ZenxChecksManager::cut($v,$max); } // L10 column lengths
     public static function periodsPerYear(string $freq): int
     {
         return ['weekly'=>52,'biweekly'=>26,'semimonthly'=>24,'monthly'=>12][$freq] ?? 52;
@@ -29,18 +30,33 @@ class ZenxChecksPayroll
     {
         global $db;
         if (!ZenxChecksManager::canMoney()) return [0,'Payroll is restricted to allowed admin profiles (pay rates are sensitive).'];
-        $name=trim((string)($d['name']??''));
+        $name=self::cut(trim((string)($d['name']??'')),150);
         if ($name==='') return [0,'Employee name is required (payroll is in the employee\'s own name).'];
         $freq=in_array($d['frequency']??'',['weekly','biweekly','semimonthly','monthly'],true)?$d['frequency']:'weekly';
         $payType=($d['pay_type']??'')==='salary'?'salary':'hourly';
         $filing=in_array($d['w4_filing_status']??'',['single','married','head'],true)?$d['w4_filing_status']:'single';
-        $multBp=(int)round(((float)($d['overtime_multiplier']??1.5))*10000);
-        if ($multBp<10000) $multBp=15000;
-        $threshX100=(int)round(((float)($d['overtime_threshold']??40))*100);
-        if ($threshX100<=0) $threshX100=4000;
+        // Every typed amount/number checked before saving (F23): an
+        // unreadable salary used to save as 0.00, 1,5 overtime as 1.0.
+        foreach(['hourly_rate'=>'hourly rate','salary_period'=>'salary','w4_dependents'=>'W-4 dependents amount','w4_other_income'=>'W-4 other income','w4_deductions'=>'W-4 deductions','w4_extra_withholding'=>'W-4 extra withholding'] as $k=>$label){
+            if (($e=ZenxChecksManager::amountError($d[$k]??'0',$label))!=='') return [0,$e];
+            if (ZenxChecksManager::cents($d[$k]??'0')<0) return [0,'The '.$label.' amount cannot be negative — nothing was saved.'];
+        }
+        // L13: an hourly rate in the billions with thousands of hours
+        // ended the pay run in database error 1264. Generous caps here
+        // (and on hours/percent below) refuse it at the form instead.
+        if (ZenxChecksManager::cents($d['hourly_rate']??'0')>10000000) return [0,'The hourly rate must be at most $100,000 — nothing was saved.'];
+        if (ZenxChecksManager::cents($d['salary_period']??'0')>1000000000) return [0,'The salary per period must be at most $10,000,000 — nothing was saved.'];
+        if (($e=ZenxChecksManager::decimalError($d['overtime_multiplier']??'1.5','overtime multiplier'))!=='') return [0,$e];
+        if (($e=ZenxChecksManager::decimalError($d['overtime_threshold']??'40','overtime threshold (hours per week)'))!=='') return [0,$e];
+        $mult=ZenxChecksManager::decimalOrNull($d['overtime_multiplier']??'1.5');
+        $thresh=ZenxChecksManager::decimalOrNull($d['overtime_threshold']??'40');
+        if ($mult!==0.0 && ($mult<1 || $mult>10)) return [0,'The overtime multiplier must be between 1 and 10 (for example 1.5) — nothing was saved.'];
+        if ($thresh!==0.0 && ($thresh<=0 || $thresh>168)) return [0,'The overtime threshold must be over 0 and at most 168 hours (the hours in a week) — nothing was saved.'];
+        $multBp=(int)round(($mult===0.0?1.5:$mult)*10000);
+        $threshX100=(int)round(($thresh===0.0?40:$thresh)*100);
         $hire=ZenxChecksManager::validDate($d['hire_date']??'')?"'".self::esc($d['hire_date'])."'":'NULL';
         $tcId=!empty($d['time_clock_employee_id'])?(int)$d['time_clock_employee_id']:'NULL';
-        $vals="name='".self::esc($name)."', address1='".self::esc($d['address1']??'')."', address2='".self::esc($d['address2']??'')."', city='".self::esc($d['city']??'')."', state='".self::esc($d['state']??'')."', postcode='".self::esc($d['postcode']??'')."', hire_date=$hire, active=".(!empty($d['active'])?1:0).", pay_type='$payType', hourly_rate_cents=".ZenxChecksManager::cents($d['hourly_rate']??'0').", salary_period_cents=".ZenxChecksManager::cents($d['salary_period']??'0').", frequency='$freq', overtime_multiplier_bp=$multBp, overtime_threshold_x100=$threshX100, exempt=".(!empty($d['exempt'])?1:0).", w4_filing_status='$filing', w4_dependents_cents=".ZenxChecksManager::cents($d['w4_dependents']??'0').", w4_other_income_cents=".ZenxChecksManager::cents($d['w4_other_income']??'0').", w4_deductions_cents=".ZenxChecksManager::cents($d['w4_deductions']??'0').", w4_extra_withholding_cents=".ZenxChecksManager::cents($d['w4_extra_withholding']??'0').", ssn_last4='".self::esc(substr(preg_replace('/\D/','',(string)($d['ssn_last4']??'')),-4))."', time_clock_employee_id=$tcId, notes='".self::esc($d['notes']??'')."', last_modified=NOW()";
+        $vals="name='".self::esc($name)."', address1='".self::esc(self::cut($d['address1']??'',150))."', address2='".self::esc(self::cut($d['address2']??'',150))."', city='".self::esc(self::cut($d['city']??'',100))."', state='".self::esc(self::cut($d['state']??'',50))."', postcode='".self::esc(self::cut($d['postcode']??'',20))."', hire_date=$hire, active=".(!empty($d['active'])?1:0).", pay_type='$payType', hourly_rate_cents=".ZenxChecksManager::cents($d['hourly_rate']??'0').", salary_period_cents=".ZenxChecksManager::cents($d['salary_period']??'0').", frequency='$freq', overtime_multiplier_bp=$multBp, overtime_threshold_x100=$threshX100, exempt=".(!empty($d['exempt'])?1:0).", w4_filing_status='$filing', w4_dependents_cents=".ZenxChecksManager::cents($d['w4_dependents']??'0').", w4_other_income_cents=".ZenxChecksManager::cents($d['w4_other_income']??'0').", w4_deductions_cents=".ZenxChecksManager::cents($d['w4_deductions']??'0').", w4_extra_withholding_cents=".ZenxChecksManager::cents($d['w4_extra_withholding']??'0').", ssn_last4='".self::esc(substr(preg_replace('/\D/','',(string)($d['ssn_last4']??'')),-4))."', time_clock_employee_id=$tcId, notes='".self::esc(self::cut($d['notes']??'',16000))."', last_modified=NOW()";
         $id=(int)($d['employee_id']??0);
         if ($id) {
             self::q("UPDATE zenx_checks_employees SET $vals WHERE employee_id=$id");
@@ -63,12 +79,18 @@ class ZenxChecksPayroll
         $empId=(int)($d['employee_id']??0);
         if (!self::employee($empId)) return 'Pick an employee.';
         $kind=($d['kind']??'')==='deduction'?'deduction':'earning';
-        $label=trim((string)($d['label']??''));
+        $label=self::cut(trim((string)($d['label']??'')),100);
         if ($label==='') return 'Label is required (e.g. Commission, Health insurance).';
         $calc=($d['calc_type']??'')==='percent'?'percent':'fixed';
+        if (($e=ZenxChecksManager::amountError($d['amount']??'0','recurring amount'))!=='') return $e;
+        if (($e=ZenxChecksManager::amountError($d['cap']??'0','recurring cap'))!=='') return $e;
+        if (ZenxChecksManager::cents($d['amount']??'0')<0 || ZenxChecksManager::cents($d['cap']??'0')<0) return 'The recurring amount and cap cannot be negative — nothing was saved.';
+        if (($e=ZenxChecksManager::decimalError($d['percent']??'0','recurring percent'))!=='') return $e;
+        $pct=ZenxChecksManager::decimalOrNull($d['percent']??'0');
+        if ($pct<0 || $pct>1000) return 'The recurring percent must be between 0 and 1000 — nothing was saved.';
         $start=ZenxChecksManager::validDate($d['start_date']??'')?"'".self::esc($d['start_date'])."'":'NULL';
         $stop=ZenxChecksManager::validDate($d['stop_date']??'')?"'".self::esc($d['stop_date'])."'":'NULL';
-        self::q("INSERT INTO zenx_checks_employee_recurring (employee_id,kind,label,taxable,pre_tax,calc_type,amount_cents,percent_bp,cap_cents,start_date,stop_date,active,date_added) VALUES ($empId,'$kind','".self::esc($label)."',".(!empty($d['taxable'])?1:0).",".(!empty($d['pre_tax'])?1:0).",'$calc',".ZenxChecksManager::cents($d['amount']??'0').",".(int)round(((float)($d['percent']??0))*100).",".ZenxChecksManager::cents($d['cap']??'0').",$start,$stop,1,NOW())");
+        self::q("INSERT INTO zenx_checks_employee_recurring (employee_id,kind,label,taxable,pre_tax,calc_type,amount_cents,percent_bp,cap_cents,start_date,stop_date,active,date_added) VALUES ($empId,'$kind','".self::esc(self::cut($label,100))."',".(!empty($d['taxable'])?1:0).",".(!empty($d['pre_tax'])?1:0).",'$calc',".ZenxChecksManager::cents($d['amount']??'0').",".(int)round($pct*100).",".ZenxChecksManager::cents($d['cap']??'0').",$start,$stop,1,NOW())");
         $id=(int)$db->Insert_ID();
         ZenxChecksManager::audit('payroll_recurring_add','employee',$empId,['recurring_id'=>$id,'kind'=>$kind,'label'=>$label]);
         return '';
@@ -223,6 +245,7 @@ class ZenxChecksPayroll
         if (!ZenxChecksManager::account($accountId)) return [0,'Pick a bank account.'];
         foreach([$start,$end,$payDate] as $d) if (!ZenxChecksManager::validDate($d)) return [0,'Enter period start, period end and pay date.'];
         if ($end<$start) return [0,'Period end is before period start.'];
+        if (!in_array($frequency,['weekly','biweekly','semimonthly','monthly'],true)) $frequency='weekly';
         self::q("INSERT INTO zenx_checks_pay_runs (account_id,period_start,period_end,pay_date,frequency,status,created_by_admin_id,date_added) VALUES ($accountId,'$start','$end','$payDate','".self::esc($frequency)."','draft',".ZenxChecksManager::currentAdmin()['id'].",NOW())");
         $id=(int)$db->Insert_ID();
         ZenxChecksManager::audit('payroll_run_create','pay_run',$id,['period'=>"$start to $end",'pay_date'=>$payDate]);
@@ -243,17 +266,32 @@ class ZenxChecksPayroll
         $emp=self::employee($employeeId); if (!$emp) return [0,'Employee not found.',[]];
         if (self::one("SELECT item_id FROM zenx_checks_pay_run_items WHERE run_id=$runId AND employee_id=$employeeId")) return [0,$emp['name'].' is already on this run.',[]];
         $flags=[];
-        $regX100=(int)round(((float)($opts['hours_regular']??0))*100);
-        $otX100=(int)round(((float)($opts['hours_overtime']??0))*100);
+        if (empty($opts['import_hours'])) {
+            if (($e=ZenxChecksManager::decimalError($opts['hours_regular']??'0','regular hours'))!=='') return [0,$e,[]];
+            if (($e=ZenxChecksManager::decimalError($opts['hours_overtime']??'0','overtime hours'))!=='') return [0,$e,[]];
+        }
+        $regH=ZenxChecksManager::decimalOrNull($opts['hours_regular']??'0') ?? 0.0;
+        $otH=ZenxChecksManager::decimalOrNull($opts['hours_overtime']??'0') ?? 0.0;
+        if ($regH<0 || $otH<0 || $regH>744 || $otH>744) return [0,'Hours must be between 0 and 744 (the hours in a 31-day month) — nothing was saved.',[]];
+        $regX100=(int)round($regH*100);
+        $otX100=(int)round($otH*100);
         if (!empty($opts['import_hours'])) {
             [$regX100,$otX100,$flags]=self::importHours($emp,$run['period_start'],$run['period_end']);
+            if ($regX100>74400 || $otX100>74400) return [0,'Imported hours are over 744 — fix the Time Clock punches or enter hours manually. Nothing was saved.',[]];
         }
+        // L13 defense for values saved before the form caps: refuse a
+        // pay item whose totals cannot fit, instead of a database error.
+        if ((int)$emp['hourly_rate_cents']>10000000 || (int)$emp['salary_period_cents']>1000000000)
+            return [0,'This employee\'s pay rate is over the limit ($100,000 an hour / $10,000,000 a period) — fix the employee first. Nothing was saved.',[]];
+        foreach(self::recurring($employeeId) as $r)
+            if ($r['active'] && $r['calc_type']==='percent' && (int)$r['percent_bp']>100000)
+                return [0,'A recurring percent for this employee is over 1000% — fix it first. Nothing was saved.',[]];
         self::q("INSERT INTO zenx_checks_pay_run_items (run_id,employee_id,hours_regular_x100,hours_overtime_x100,status,date_added) VALUES ($runId,$employeeId,$regX100,$otX100,'draft',NOW())");
         $itemId=(int)$db->Insert_ID();
         $sort=0;
         $addLine=function($kind,$label,$cents,$taxable=1,$preTax=0,$hoursX100=0,$rateCents=0) use ($itemId,&$sort){
             $sort++;
-            self::q("INSERT INTO zenx_checks_pay_run_lines (item_id,kind,label,amount_cents,taxable,pre_tax,hours_x100,rate_cents,sort_order) VALUES ($itemId,'$kind','".self::esc($label)."',$cents,".($taxable?1:0).",".($preTax?1:0).",$hoursX100,$rateCents,$sort)");
+            self::q("INSERT INTO zenx_checks_pay_run_lines (item_id,kind,label,amount_cents,taxable,pre_tax,hours_x100,rate_cents,sort_order) VALUES ($itemId,'$kind','".self::esc(self::cut($label,100))."',$cents,".($taxable?1:0).",".($preTax?1:0).",$hoursX100,$rateCents,$sort)");
         };
         // base earnings
         if ($emp['pay_type']==='salary') {
@@ -346,6 +384,7 @@ class ZenxChecksPayroll
         $items=self::runItems($runId);
         $acct=ZenxChecksManager::account((int)$run['account_id']);
         $checkNo=$startCheck>0?$startCheck:(int)$acct['next_check_number'];
+        if ($checkNo<1 || $checkNo>2147483647 || $checkNo+count($items)-1>2147483647) return [[],'The starting check number '.$checkNo.' is not a usable check number — nothing was saved. Type the number printed on the check stock (1 to 2,147,483,647).'];
         // validate numbers free in payments + register
         $n=$checkNo;
         foreach($items as $i){
@@ -358,13 +397,13 @@ class ZenxChecksPayroll
         $ids=[];
         foreach($items as $i){
             $memo='Payroll '.$run['period_start'].' to '.$run['period_end'];
-            self::q("INSERT INTO zenx_checks_register_entries (account_id,entry_date,type,payee_or_source,memo,amount_cents,check_number,payment_id,source_ref,status,created_by_admin_id,date_added) VALUES (".(int)$run['account_id'].",'".$run['pay_date']."','check','".self::esc($i['employee_name'])."','".self::esc($memo)."',".(-(int)$i['net_cents']).",$checkNo,NULL,'payroll-item-".(int)$i['item_id']."','uncleared',".ZenxChecksManager::currentAdmin()['id'].",NOW())");
+            self::q("INSERT INTO zenx_checks_register_entries (account_id,entry_date,type,payee_or_source,memo,amount_cents,check_number,payment_id,source_ref,status,created_by_admin_id,date_added) VALUES (".(int)$run['account_id'].",'".$run['pay_date']."','check','".self::esc(self::cut($i['employee_name'],200))."','".self::esc(self::cut($memo,255))."',".(-(int)$i['net_cents']).",$checkNo,NULL,'payroll-item-".(int)$i['item_id']."','uncleared',".ZenxChecksManager::currentAdmin()['id'].",NOW())");
             $entryId=(int)$db->Insert_ID();
             self::q("UPDATE zenx_checks_pay_run_items SET status='finalized', check_number=$checkNo, register_entry_id=$entryId WHERE item_id=".(int)$i['item_id']);
             ZenxChecksManager::audit('payroll_check_issue','pay_run_item',(int)$i['item_id'],['check_number'=>$checkNo,'net_cents'=>(int)$i['net_cents'],'employee'=>$i['employee_name']]);
             $ids[]=(int)$i['item_id']; $checkNo++;
         }
-        self::q("UPDATE zenx_checks_bank_accounts SET next_check_number=".max((int)$acct['next_check_number'],$checkNo)." WHERE account_id=".(int)$run['account_id']);
+        self::q("UPDATE zenx_checks_bank_accounts SET next_check_number=".min(2147483647,max((int)$acct['next_check_number'],$checkNo))." WHERE account_id=".(int)$run['account_id']);
         self::q("UPDATE zenx_checks_pay_runs SET status='finalized', finalized_by=".ZenxChecksManager::currentAdmin()['id'].", finalized_at=NOW() WHERE run_id=$runId");
         ZenxChecksManager::audit('payroll_run_finalize','pay_run',$runId,['items'=>count($ids),'totals'=>self::runTotals($runId)]);
         return [$ids,''];
@@ -384,7 +423,7 @@ class ZenxChecksPayroll
             }
             self::q("UPDATE zenx_checks_register_entries SET status='void', reconciliation_id=NULL WHERE entry_id=".(int)$item['register_entry_id']);
         }
-        self::q("UPDATE zenx_checks_pay_run_items SET status='void', void_reason='".self::esc($reason)."' WHERE item_id=$itemId");
+        self::q("UPDATE zenx_checks_pay_run_items SET status='void', void_reason='".self::esc(self::cut($reason,255))."' WHERE item_id=$itemId");
         ZenxChecksManager::audit('payroll_check_void','pay_run_item',$itemId,['check_number'=>$item['check_number'],'reason'=>$reason]);
         return '';
     }
@@ -398,13 +437,15 @@ class ZenxChecksPayroll
         $run=self::run((int)$item['run_id']);
         $acct=ZenxChecksManager::account((int)$run['account_id']);
         $checkNo=(int)$acct['next_check_number'];
-        while (self::one("SELECT payment_id FROM zenx_checks_payments WHERE account_id=".(int)$run['account_id']." AND check_number=$checkNo")
-            || self::one("SELECT entry_id FROM zenx_checks_register_entries WHERE account_id=".(int)$run['account_id']." AND check_number=$checkNo")) $checkNo++;
+        if ($checkNo<1 || $checkNo>2147483647) return [0,'The next check number in Settings is not a usable check number — set it first; nothing was reissued.'];
+        while ($checkNo<=2147483647 && (self::one("SELECT payment_id FROM zenx_checks_payments WHERE account_id=".(int)$run['account_id']." AND check_number=$checkNo")
+            || self::one("SELECT entry_id FROM zenx_checks_register_entries WHERE account_id=".(int)$run['account_id']." AND check_number=$checkNo"))) $checkNo++;
+        if ($checkNo>2147483647) return [0,'No usable check number is left — set the next check number in Settings first; nothing was reissued.'];
         $memo='Payroll '.$run['period_start'].' to '.$run['period_end'].' (reissue)';
-        self::q("INSERT INTO zenx_checks_register_entries (account_id,entry_date,type,payee_or_source,memo,amount_cents,check_number,payment_id,source_ref,status,created_by_admin_id,date_added) VALUES (".(int)$run['account_id'].",'".ZenxChecksManager::today()."','check','".self::esc($item['employee_name'])."','".self::esc($memo)."',".(-(int)$item['net_cents']).",$checkNo,NULL,'payroll-item-$itemId','uncleared',".ZenxChecksManager::currentAdmin()['id'].",NOW())");
+        self::q("INSERT INTO zenx_checks_register_entries (account_id,entry_date,type,payee_or_source,memo,amount_cents,check_number,payment_id,source_ref,status,created_by_admin_id,date_added) VALUES (".(int)$run['account_id'].",'".ZenxChecksManager::today()."','check','".self::esc(self::cut($item['employee_name'],200))."','".self::esc(self::cut($memo,255))."',".(-(int)$item['net_cents']).",$checkNo,NULL,'payroll-item-$itemId','uncleared',".ZenxChecksManager::currentAdmin()['id'].",NOW())");
         $entryId=(int)$db->Insert_ID();
         self::q("UPDATE zenx_checks_pay_run_items SET status='finalized', check_number=$checkNo, register_entry_id=$entryId, void_reason='' WHERE item_id=$itemId");
-        self::q("UPDATE zenx_checks_bank_accounts SET next_check_number=".($checkNo+1)." WHERE account_id=".(int)$run['account_id']);
+        self::q("UPDATE zenx_checks_bank_accounts SET next_check_number=".min(2147483647,$checkNo+1)." WHERE account_id=".(int)$run['account_id']);
         ZenxChecksManager::audit('payroll_check_reissue','pay_run_item',$itemId,['check_number'=>$checkNo]);
         return [$checkNo,''];
     }

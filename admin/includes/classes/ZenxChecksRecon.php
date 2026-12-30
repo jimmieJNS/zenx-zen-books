@@ -9,6 +9,71 @@ class ZenxChecksRecon
     private static function one($s){ return ZenxChecksManager::dbOne($s); }
     private static function esc($s){ return ZenxChecksManager::esc($s); }
     const MAX_BYTES = 10485760; // 10 MB
+    /**
+     * Statement text as UTF-8 (L9). Many OFX/QFX files declare CHARSET:1252
+     * and some bank CSVs are Windows-1252 too: accented letters saved raw
+     * stop the import with a database error (PHP 8.0-8.2, strict mode) or
+     * turn into question marks (PHP 8.3+). Text that is already valid UTF-8
+     * is returned untouched.
+     */
+    private static function toUtf8($s): string
+    {
+        $s=(string)$s;
+        return mb_check_encoding($s,'UTF-8') ? $s : mb_convert_encoding($s,'UTF-8','Windows-1252');
+    }
+    private static function cut($v,int $max): string { return ZenxChecksManager::cut($v,$max); }
+    /** OFX name/memo text: convert this field only (one bad character in a
+     *  UTF-8 file must not garble correct accents elsewhere), and decode
+     *  entities the bank left in ("Smith &amp;amp; Sons" -> "Smith & Sons"). */
+    private static function ofxText($s): string
+    {
+        $s=self::toUtf8(trim((string)$s));
+        for($i=0;$i<3 && preg_match('/&(amp|lt|gt|quot|#0?39);/',$s);$i++)
+            $s=html_entity_decode($s,ENT_QUOTES,'UTF-8');
+        return trim($s);
+    }
+    /** Skip an Excel UTF-8 byte order mark at the start of a CSV (F20). */
+    private static function skipBom($fh): void
+    {
+        if (fread($fh,3)!=="\xEF\xBB\xBF") rewind($fh);
+    }
+    /** CSV delimiter: comma, or semicolon for European bank files whose
+     *  amounts use a decimal comma (-5,00 unquoted). Each candidate is
+     *  actually parsed (quoted text, including line breaks inside
+     *  quotes, handled by fgetcsv) and scored: the separator that gives
+     *  a readable date on most lines wins, then the same number of
+     *  columns on most lines, then a readable amount. (Date first: a
+     *  comma file whose rows vary in column count with one semicolon
+     *  in most descriptions was read as a semicolon file.) Counting raw
+     *  separators misread a comma file with semicolons in most
+     *  descriptions (ACH; ORIG; 77) and a semicolon file with commas
+     *  in most descriptions (SMITH, ANN, TAMPA). */
+    private static function csvDelimiter($fh): string
+    {
+        $pos=ftell($fh); $best=','; $bestScore=null;
+        foreach ([',',';'] as $delim) {
+            fseek($fh,$pos); $counts=[]; $dateRows=0; $amountRows=0; $seen=0;
+            while ($seen<25 && ($r=fgetcsv($fh, 0, $delim, '"', '\\'))!==false) {
+                if ($r===[null] || (count($r)===1 && trim((string)$r[0])==='')) continue;
+                $seen++; $counts[]=count($r);
+                $hasDate=false; $hasAmount=false;
+                foreach ($r as $cell) {
+                    $cell=self::toUtf8($cell??'');
+                    if (!$hasDate && self::parseDate($cell)!==null) $hasDate=true;
+                    if (!$hasAmount && preg_match('/\d/',$cell) && self::parseAmount($cell)!==null) $hasAmount=true;
+                }
+                if ($hasDate) $dateRows++;
+                if ($hasAmount) $amountRows++;
+            }
+            $freq=array_count_values($counts); arsort($freq);
+            $modal=$freq?array_key_first($freq):1; $consistent=$freq[$modal]??0;
+            // A one-column parse is no separator at all: score it last.
+            $score=[$dateRows,$modal>1?$consistent:0,$amountRows,$modal>1?$modal:0];
+            if ($bestScore===null || $score>$bestScore) { $bestScore=$score; $best=$delim; }
+        }
+        fseek($fh,$pos);
+        return $best;
+    }
 
     // ---------------- Reconciliation ----------------
     public static function priorEnding(int $accountId, int $excludeReconId=0): int
@@ -38,7 +103,7 @@ class ZenxChecksRecon
         if ($existing) return [(int)$existing['reconciliation_id'],'']; // resume
         $begin=self::priorEnding($accountId);
         $fid=$statementFileId? (int)$statementFileId : 'NULL';
-        self::q("INSERT INTO zenx_checks_reconciliations (account_id,statement_date,statement_ending_balance_cents,beginning_balance_cents,status,statement_file_id,started_by,notes,created_at,updated_at) VALUES ($accountId,'".self::esc($statementDate)."',$endingCents,$begin,'in_progress',$fid,".ZenxChecksManager::currentAdmin()['id'].",'".self::esc($notes)."',NOW(),NOW())");
+        self::q("INSERT INTO zenx_checks_reconciliations (account_id,statement_date,statement_ending_balance_cents,beginning_balance_cents,status,statement_file_id,started_by,notes,created_at,updated_at) VALUES ($accountId,'".self::esc($statementDate)."',$endingCents,$begin,'in_progress',$fid,".ZenxChecksManager::currentAdmin()['id'].",'".self::esc(self::cut($notes,16000))."',NOW(),NOW())");
         $id=(int)$db->Insert_ID();
         ZenxChecksManager::audit('reconcile_start','reconciliation',$id,['account_id'=>$accountId,'statement_date'=>$statementDate,'ending_cents'=>$endingCents,'beginning_cents'=>$begin]);
         return [$id,''];
@@ -49,7 +114,7 @@ class ZenxChecksRecon
         $r=self::recon($reconId); if (!$r) return 'Reconciliation not found.';
         if ($r['status']==='balanced') return 'Finalized — reopen it first to change the statement date/balance.';
         if (!ZenxChecksManager::validDate($statementDate)) return 'Enter the statement ending date.';
-        self::q("UPDATE zenx_checks_reconciliations SET statement_date='".self::esc($statementDate)."', statement_ending_balance_cents=$endingCents, notes='".self::esc($notes)."', updated_at=NOW() WHERE reconciliation_id=$reconId");
+        self::q("UPDATE zenx_checks_reconciliations SET statement_date='".self::esc($statementDate)."', statement_ending_balance_cents=$endingCents, notes='".self::esc(self::cut($notes,16000))."', updated_at=NOW() WHERE reconciliation_id=$reconId");
         ZenxChecksManager::audit('reconcile_edit_header','reconciliation',$reconId,['statement_date'=>$statementDate,'ending_cents'=>$endingCents]);
         return '';
     }
@@ -128,7 +193,7 @@ class ZenxChecksRecon
         // unlock items but keep them ticked into this recon for re-finalize
         self::q("UPDATE zenx_checks_register_entries SET status='uncleared', cleared_date=NULL WHERE reconciliation_id=$reconId AND status='cleared'");
         self::q("UPDATE zenx_checks_payments SET status=IF(method='check','printed','recorded'), cleared_date=NULL, reconciliation_id=NULL WHERE reconciliation_id=$reconId AND status='cleared'");
-        self::q("UPDATE zenx_checks_reconciliations SET status='reopened', reopen_reason='".self::esc($reason)."', reopened_by=".ZenxChecksManager::currentAdmin()['id'].", reopened_at=NOW(), updated_at=NOW() WHERE reconciliation_id=$reconId");
+        self::q("UPDATE zenx_checks_reconciliations SET status='reopened', reopen_reason='".self::esc(self::cut($reason,255))."', reopened_by=".ZenxChecksManager::currentAdmin()['id'].", reopened_at=NOW(), updated_at=NOW() WHERE reconciliation_id=$reconId");
         ZenxChecksManager::audit('reconcile_reopen','reconciliation',$reconId,['reason'=>$reason]);
         return '';
     }
@@ -196,7 +261,7 @@ class ZenxChecksRecon
         @chmod($dest,0640);
         $type=$ext==='qfx'?'ofx':$ext;
         $status=$ext==='pdf'?'stored':'pending_mapping';
-        self::q("INSERT INTO zenx_checks_statement_files (account_id,original_filename,stored_filename,file_type,file_size,sha256,uploaded_by,uploaded_at,status,notes) VALUES ($accountId,'".self::esc($orig)."','$stored','$type',$size,'$sha',".ZenxChecksManager::currentAdmin()['id'].",NOW(),'$status','".($ext==='pdf'?'PDF stored for records only — not parsed.':'')."')");
+        self::q("INSERT INTO zenx_checks_statement_files (account_id,original_filename,stored_filename,file_type,file_size,sha256,uploaded_by,uploaded_at,status,notes) VALUES ($accountId,'".self::esc(self::cut($orig,255))."','$stored','$type',$size,'$sha',".ZenxChecksManager::currentAdmin()['id'].",NOW(),'$status','".($ext==='pdf'?'PDF stored for records only — not parsed.':'')."')");
         $id=(int)$db->Insert_ID();
         ZenxChecksManager::audit('statement_upload','statement_file',$id,['file'=>$orig,'type'=>$type,'size'=>$size,'sha256'=>$sha]);
         if ($ext==='pdf') return [$id,'',false];
@@ -216,9 +281,15 @@ class ZenxChecksRecon
         $f=self::statementFile($fileId); if (!$f) return [[],[]];
         $path=self::statementPath($f); if (!is_file($path)) return [[],[]];
         $fh=fopen($path,'r'); if (!$fh) return [[],[]];
-        $rows=[]; while(count($rows)<6 && ($r=fgetcsv($fh, 0, ',', '"', '\\'))!==false) $rows[]=$r; fclose($fh);
+        self::skipBom($fh); $delim=self::csvDelimiter($fh);
+        $rows=[]; while(count($rows)<8 && ($r=fgetcsv($fh, 0, $delim, '"', '\\'))!==false) { if ($r===[null] || (count($r)===1 && trim((string)$r[0])==='')) continue; $rows[]=array_map(fn($c)=>self::toUtf8($c??''),$r); } fclose($fh);
         if (!$rows) return [[],[]];
-        return [$rows[0], array_slice($rows,1)];
+        // A title line with no separators (Account 1234) above the
+        // headings used to become the headings, so only one column
+        // could be chosen. The headings are the row with the most
+        // columns; sample rows are the ones after it.
+        $hdrIdx=0; foreach ($rows as $i=>$r) if (count($r)>count($rows[$hdrIdx])) $hdrIdx=$i;
+        return [$rows[$hdrIdx], array_slice($rows,$hdrIdx+1,5)];
     }
     private static function parseAmount($v): ?int
     {
@@ -227,38 +298,116 @@ class ZenxChecksRecon
         $neg=false;
         if (preg_match('/^\(.*\)$/',$s)) { $neg=true; $s=trim($s,'()'); }
         if (substr($s,-1)==='-') { $neg=true; $s=substr($s,0,-1); }
-        $s=str_replace([',','$',' '],'',$s);
-        if (!is_numeric($s)) return null;
+        // Decimal comma (F22): a trailing comma with 1-2 digits is the
+        // decimal point (-5,00 = -5.00; OFX allows this). Any other comma
+        // must be a thousands separator (1,234.50). European 1.234,50 is
+        // refused as unreadable rather than saved as a wrong amount.
+        // Strict number shape first (F23): 12 50 is not 1,250.00 and
+        // 0,625 / ,625 are not 625.00; 1 234,50 and 1,250.00 still read.
+        $s=trim(str_replace('$','',$s));
+        if (!preg_match('/\d/',$s) || !preg_match('/^[+-]? *(?:\d+|[1-9]\d{0,2}(?:[ ,]\d{3})+)?(?:,\d{1,2}|\.\d*)?$/',$s)) return null;
+        $s=preg_replace('/,(\d{1,2})$/','.$1',str_replace(['$',' '],'',$s));
+        if (preg_match('/,(?!\d{3}(?!\d))/',$s)) return null;
+        $s=str_replace(',','',$s);
+        if (!is_numeric($s) || abs((float)$s)>9999999999) return null; // L12: never a different amount, never a float-cast warning
         $c=(int)round(((float)$s)*100);
         return $neg?-abs($c):$c;
     }
     private static function parseDate($v): ?string
     {
-        $s=trim((string)$v); if ($s==='') return null;
-        foreach (['Y-m-d','m/d/Y','m/d/y','m-d-Y','Y/m/d','d-M-Y','M d, Y','m.d.Y'] as $fmt) {
-            $d=DateTime::createFromFormat($fmt,$s);
-            if ($d) return $d->format('Y-m-d');
+        // Complete dates only, in a fixed list of formats (F21). No
+        // strtotime(): it fills in what is missing, so 12/31 saved in the
+        // current year, Dec 2026 as the 1st, and 120126 / Monday as
+        // today or next Monday, all without a message. The weekday and
+        // the time (with its time zone) come off first, so the calendar
+        // date written in the file is the date saved, never shifted.
+        $s=trim(preg_replace('/[\s,]+/',' ',(string)$v));
+        if ($s==='') return null;
+        $s=preg_replace('/^(mon|tue|wed|thu|fri|sat|sun)[a-z]*\.? /i','',$s);
+        // A month and year with no day is incomplete, even though
+        // createFromFormat would split 2026 into day 20, year 26.
+        if (preg_match('/^[A-Za-z]{3,9}\.? \d{4}$/',$s)) return null;
+        // Time off the end: HH:MM[:SS] with optional am/pm + zone, an
+        // hour with am/pm (10 AM), or a T time. A bare trailing number
+        // is never a time, so 31 Dec 26 keeps its two-digit year.
+        $s=preg_replace('/(T\d{1,2}(:\d{2}(:\d{2}(\.\d+)?)?)?| \d{1,2}:\d{2}(:\d{2}(\.\d+)?)?| \d{1,2} ?[ap]m)( ?[ap]m)?( ?(Z|[A-Z]{3,4}|[+-]\d{2}:?\d{2}))?$/i','',$s);
+        $s=trim($s);
+        // F21 remainder: a month and year with no day and no space
+        // (Dec2026), the same with a time behind it (Dec 2026 00:00,
+        // time just stripped), and a seven-digit number (2026123)
+        // used to slip through and save as a wrong date.
+        if (preg_match('/^[A-Za-z]+\.?[ -]?\d{4}$|^\d{7}$/',$s)) return null;
+        foreach (['Y-m-d','m/d/Y','m/d/y','m-d-Y','m-d-y','Y/m/d','d-M-Y','d-M-y','M d Y','d M Y','m.d.Y','m.d.y','Ymd',
+                  'M. d Y','F d Y','d F Y','M dS Y','F dS Y','d M y','M d y','d F y','F d y','YmdHis'] as $fmt) {
+            $d=DateTime::createFromFormat('!'.$fmt,$s);
+            $w=DateTime::getLastErrors();
+            if ($d && empty($w['warning_count']) && empty($w['error_count']) && (int)$d->format('Y')>=1970) return $d->format('Y-m-d');
         }
-        $ts=strtotime($s);
-        return $ts?date('Y-m-d',$ts):null;
+        return null;
+    }
+    /**
+     * Columns can be chosen (again) until a line of the statement is
+     * confirmed or has been made into a register entry, so a wrong
+     * choice can be corrected without deleting the statement.
+     */
+    public static function columnsOpen(array $f): bool
+    {
+        if (($f['file_type']??'')!=='csv') return false;
+        if (in_array($f['status']??'',['pending_mapping','parse_failed'],true)) return true;
+        return ($f['status']??'')==='parsed'
+            && !self::one("SELECT line_id FROM zenx_checks_statement_lines WHERE file_id=".(int)$f['file_id']." AND (match_status='confirmed' OR created_entry_id IS NOT NULL) LIMIT 1");
     }
     /** $mapping: date,description,amount,debit,credit,check (column indexes, -1 = none; amount OR debit+credit) */
     public static function parseCsv(int $fileId, array $mapping, bool $remember=true): string
     {
         if (!ZenxChecksManager::canMoney()) return 'Not allowed for your admin profile.';
         $f=self::statementFile($fileId); if (!$f) return 'Statement file not found.';
+        // Choosing columns again must never remove confirmed matches
+        // (an old form in a second tab / after Back).
+        if (($f['status']??'')==='deleted') return 'That statement was deleted. Upload the file again to import it.';
+        if (($f['file_type']??'')!=='csv') return 'Only a CSV statement has columns to choose.';
+        if (!self::columnsOpen($f))
+            return 'That statement has confirmed lines or register entries made from it, so its columns were left as they are. To read the file differently, delete the statement and upload it again.';
         $path=self::statementPath($f); if (!is_file($path)) return 'Stored statement file is missing.';
         $m=[];
         foreach (['date','description','amount','debit','credit','check'] as $k) $m[$k]=isset($mapping[$k])?(int)$mapping[$k]:-1;
         if ($m['date']<0 || ($m['amount']<0 && $m['debit']<0 && $m['credit']<0)) return 'Map at least the Date column and an Amount (or Debit/Credit) column.';
         $fh=fopen($path,'r'); if (!$fh) return 'Could not open the stored CSV.';
-        $lines=[]; $errors=[]; $rowNo=0; $headerSkipped=false;
-        while (($r=fgetcsv($fh, 0, ',', '"', '\\'))!==false) {
+        self::skipBom($fh); $delim=self::csvDelimiter($fh);
+        $lines=[]; $errors=[]; $rowNo=0; $dataRow=0; $skippedRows=0;
+        while (($r=fgetcsv($fh, 0, $delim, '"', '\\'))!==false) {
             $rowNo++;
             if ($r===[null] || (count($r)===1 && trim((string)$r[0])==='')) continue;
+            $dataRow++;
+            // Convert the WHOLE row (L9 remainder): accented text in the
+            // date column (a "Solde precedent" closing row, or the
+            // description column mapped as date by mistake) goes into the
+            // saved error message, and raw Windows-1252 there ended the
+            // import in database error 1366 instead of the message below.
+            $r=array_map(fn($c)=>self::toUtf8($c??''),$r);
             $date=self::parseDate($r[$m['date']]??'');
             if (!$date) {
-                if (!$headerSkipped && $rowNo<=2) { $headerSkipped=true; continue; } // header row
+                // Header/title rows only (F20): one of the first two
+                // non-empty rows AND no digits at all in the amount
+                // columns. A headerless file's first transaction whose
+                // date AND amount are both unreadable (31/12/2026 with
+                // -1.234,50) still has digits in the amount, so it stops
+                // the import with a message instead of vanishing as a
+                // supposed header. Two rows may be skipped, so a title
+                // line above the header row imports too.
+                $noAmount=true;
+                foreach (['amount','debit','credit'] as $k) if ($m[$k]>=0 && preg_match('/\d/',(string)($r[$m[$k]]??''))) $noAmount=false;
+                if ($dataRow<=2 && $noAmount) {
+                    // Note skipped title/undated rows (a real headings
+                    // row is not counted) instead of skipping in silence.
+                    $dateCell=strtolower(trim((string)($r[$m['date']]??'')));
+                    $amtCell='';
+                    foreach (['amount','debit','credit'] as $k) if ($m[$k]>=0) $amtCell=strtolower(trim((string)($r[$m[$k]]??'')));
+                    $isHeading=in_array($dateCell,['date','transaction date','posting date','value date','trans date'],true)
+                        || in_array($amtCell,['amount','debit','credit','withdrawal','deposit','money out','money in'],true);
+                    if (!$isHeading) $skippedRows++;
+                    continue;
+                }
                 $errors[]='Row '.$rowNo.': unreadable date "'.($r[$m['date']]??'').'"';
                 continue;
             }
@@ -268,36 +417,58 @@ class ZenxChecksRecon
             } else {
                 $debit=$m['debit']>=0?self::parseAmount($r[$m['debit']]??''):null;
                 $credit=$m['credit']>=0?self::parseAmount($r[$m['credit']]??''):null;
+                // F26: an unreadable debit/credit beside 0.00 in the
+                // other column used to import as 0.00 in silence. Any
+                // digit-bearing entry that cannot be read stops the
+                // import; placeholders with no digit (-, --, $ -, n/a)
+                // in the unused column still import.
+                $bad=false;
+                foreach (['debit','credit'] as $k) if ($m[$k]>=0 && preg_match('/\d/',(string)($r[$m[$k]]??'')) && $$k===null) $bad=true;
+                if ($bad) { $errors[]='Row '.$rowNo.': unreadable debit or credit amount'; continue; }
                 if ($debit===null && $credit===null) { $errors[]='Row '.$rowNo.': no debit or credit amount'; continue; }
+                // A negative credit (a reversed deposit) used to flip
+                // to money in; stop with a message. A debit written
+                // with a minus sign keeps the bank convention.
+                if ($credit!==null && $credit<0) { $errors[]='Row '.$rowNo.': negative credit amount — check whether this is money out and fix the file'; continue; }
                 $amt=abs($credit??0)-abs($debit??0);
             }
             $desc=$m['description']>=0?trim((string)($r[$m['description']]??'')):'';
             $check=null;
             if ($m['check']>=0 && preg_match('/\d+/',(string)($r[$m['check']]??''),$mm)) $check=(int)$mm[0];
             if ($check===null && preg_match('/\bcheck\s*#?\s*(\d{3,})\b/i',$desc,$mm)) $check=(int)$mm[1];
-            $lines[]=['date'=>$date,'description'=>substr($desc,0,255),'check'=>$check,'amount'=>$amt];
+            $lines[]=['date'=>$date,'description'=>mb_substr($desc,0,255),'check'=>$check,'amount'=>$amt];
         }
         fclose($fh);
         if ($errors) {
-            self::q("UPDATE zenx_checks_statement_files SET status='parse_failed', notes='".self::esc(implode('; ',array_slice($errors,0,10)))."' WHERE file_id=$fileId");
+            // Nothing imported means nothing left over either: lines
+            // from an earlier parse of this file (wrong mapping) go.
+            self::q("DELETE FROM zenx_checks_statement_lines WHERE file_id=$fileId");
+            self::q("UPDATE zenx_checks_statement_files SET status='parse_failed', notes='".self::esc(self::cut(implode('; ',array_slice($errors,0,10)),16000))."' WHERE file_id=$fileId");
             ZenxChecksManager::audit('statement_parse_failed','statement_file',$fileId,['errors'=>array_slice($errors,0,10)]);
             return 'CSV import stopped — nothing imported. '.implode('; ',array_slice($errors,0,5));
         }
         if (!$lines) return 'No statement lines found in that CSV with this mapping.';
         self::storeLines($f,$lines,null);
+        if ($skippedRows) self::q("UPDATE zenx_checks_statement_files SET notes='".self::esc($skippedRows.' row(s) skipped at the top of the file (title or undated row with no amount).')."' WHERE file_id=$fileId");
         if ($remember) ZenxChecksManager::setZbSetting('csv_mapping_account_'.(int)$f['account_id'], json_encode($m));
         self::suggestMatches($fileId);
-        ZenxChecksManager::audit('statement_parse','statement_file',$fileId,['type'=>'csv','lines'=>count($lines),'mapping'=>$m]);
+        ZenxChecksManager::audit('statement_parse','statement_file',$fileId,['type'=>'csv','lines'=>count($lines),'skipped_rows'=>$skippedRows,'mapping'=>$m]);
         return '';
     }
     public static function parseOfx(int $fileId): string
     {
         $f=self::statementFile($fileId); if (!$f) return 'Statement file not found.';
         $path=self::statementPath($f); if (!is_file($path)) return 'Stored statement file is missing.';
+        // Tags/dates/amounts are ASCII. Name/memo text is converted per
+        // field below (ofxText), so one bad character in a UTF-8 file
+        // cannot garble correct accented letters elsewhere in it.
         $raw=(string)file_get_contents($path);
         // account identifiers in OFX headers are deliberately never read/stored
-        $ending=null; $periodEnd=null; $periodStart=null;
-        if (preg_match('/<LEDGERBAL>.*?<BALAMT>([-\d\.]+)/s',$raw,$mm)) $ending=self::parseAmount($mm[1]);
+        $ending=null; $periodEnd=null; $periodStart=null; $endingWarn='';
+        if (preg_match('/<LEDGERBAL>.*?<BALAMT>([^<\r\n]+)/s',$raw,$mm)) {
+            $ending=self::parseAmount(trim($mm[1]));
+            if ($ending===null) $endingWarn='Statement imported, but its ending balance (BALAMT "'.mb_substr(trim($mm[1]),0,40).'") could not be read — enter the statement ending balance on the Reconcile tab.';
+        }
         if (preg_match('/<LEDGERBAL>.*?<DTASOF>(\d{8})/s',$raw,$mm)) $periodEnd=self::ofxDate($mm[1]);
         if (preg_match('/<DTSTART>(\d{8})/',$raw,$mm)) $periodStart=self::ofxDate($mm[1]);
         if (preg_match('/<DTEND>(\d{8})/',$raw,$mm)) $periodEnd=self::ofxDate($mm[1]) ?: $periodEnd;
@@ -311,22 +482,33 @@ class ZenxChecksRecon
             $date=self::ofxDate(substr($get('DTPOSTED'),0,8));
             $amt=self::parseAmount($get('TRNAMT'));
             if (!$date || $amt===null) { $errors[]='Transaction '.($i+1).': unreadable date/amount'; continue; }
-            $name=$get('NAME'); $memo=$get('MEMO');
+            $name=self::ofxText($get('NAME')); $memo=self::ofxText($get('MEMO'));
             $desc=trim($name.($memo&&$memo!==$name?' — '.$memo:''));
-            if ($desc==='') $desc=$get('TRNTYPE');
-            $check=$get('CHECKNUM')!==''?(int)preg_replace('/\D/','',$get('CHECKNUM')):null;
-            if ($check===0) $check=null;
-            $lines[]=['date'=>$date,'description'=>substr($desc,0,255),'check'=>$check,'amount'=>$amt,'fitid'=>substr($get('FITID'),0,100)];
+            if ($desc==='') $desc=self::ofxText($get('TRNTYPE'));
+            $checkDigits=preg_replace('/\D/','',$get('CHECKNUM'));
+            $check=($checkDigits!=='' && strlen(ltrim($checkDigits,'0'))<=10 && (float)$checkDigits<=2147483647 && (int)$checkDigits>0)?(int)$checkDigits:null; // L11: oversize reference dropped, transaction kept
+            $lines[]=['date'=>$date,'description'=>mb_substr($desc,0,255),'check'=>$check,'amount'=>$amt,'fitid'=>mb_substr(self::ofxText($get('FITID')),0,100)];
         }
-        if ($errors && !$lines) {
-            self::q("UPDATE zenx_checks_statement_files SET status='parse_failed', notes='".self::esc(implode('; ',$errors))."' WHERE file_id=$fileId");
-            return 'OFX import stopped — nothing imported. '.implode('; ',$errors);
+        if ($errors) {
+            // F24: one unreadable transaction stops the whole import with
+            // a message, as CSV does — never 2 of 3 imported in silence.
+            // Cap the message like CSV does: a file with thousands of
+            // unreadable transactions gave a 125,000-character message.
+            $shown=implode('; ',array_slice($errors,0,5)).(count($errors)>5?' — and '.(count($errors)-5).' more unreadable transaction(s)':'');
+            self::q("DELETE FROM zenx_checks_statement_lines WHERE file_id=$fileId");
+            self::q("UPDATE zenx_checks_statement_files SET status='parse_failed', notes='".self::esc(self::cut($shown,16000))."' WHERE file_id=$fileId");
+            ZenxChecksManager::audit('statement_parse_failed','statement_file',$fileId,['errors'=>array_slice($errors,0,10),'error_count'=>count($errors)]);
+            return 'OFX import stopped — nothing imported. '.$shown;
         }
         if (!$lines) return 'No transactions (STMTTRN) found in that OFX/QFX file.';
         $skipped=self::storeLines($f,$lines,$ending,$periodStart,$periodEnd);
+        if ($endingWarn!=='') self::q("UPDATE zenx_checks_statement_files SET notes='".self::esc(self::cut($endingWarn,16000))."' WHERE file_id=$fileId");
         self::suggestMatches($fileId);
         ZenxChecksManager::audit('statement_parse','statement_file',$fileId,['type'=>'ofx','lines'=>count($lines)-$skipped,'fitid_duplicates_skipped'=>$skipped,'ending_cents'=>$ending]);
-        return $skipped? $skipped.' duplicate line(s) skipped by FITID (already imported).' : '';
+        $notes=[];
+        if ($skipped) $notes[]=$skipped.' duplicate line(s) skipped by FITID (already imported).';
+        if ($endingWarn!=='') $notes[]=$endingWarn;
+        return implode(' ',$notes);
     }
     private static function ofxDate(string $ymd): ?string
     {
@@ -345,12 +527,12 @@ class ZenxChecksRecon
             if ($fitid!=='') {
                 if (isset($seen[$fitid])) { $skipped++; continue; }
                 $seen[$fitid]=1;
-                $dup=self::one("SELECT line_id FROM zenx_checks_statement_lines WHERE account_id=$aid AND fitid='".self::esc($fitid)."' AND file_id<>$fileId");
+                $dup=self::one("SELECT line_id FROM zenx_checks_statement_lines WHERE account_id=$aid AND fitid='".self::esc(self::cut($fitid,100))."' AND file_id<>$fileId");
                 if ($dup) { $skipped++; continue; }
             }
             $dates[]=$l['date'];
-            $check=$l['check']===null?'NULL':(int)$l['check'];
-            self::q("INSERT INTO zenx_checks_statement_lines (file_id,account_id,line_date,description,check_number,amount_cents,fitid,match_status) VALUES ($fileId,$aid,'".$l['date']."','".self::esc($l['description'])."',$check,".(int)$l['amount'].",'".self::esc($fitid)."','unmatched')");
+            $check=($l['check']===null || $l['check']>2147483647 || $l['check']<1)?'NULL':(int)$l['check']; // L11: a long bank reference is dropped, not a database error
+            self::q("INSERT INTO zenx_checks_statement_lines (file_id,account_id,line_date,description,check_number,amount_cents,fitid,match_status) VALUES ($fileId,$aid,'".$l['date']."','".self::esc(self::cut($l['description'],255))."',$check,".(int)$l['amount'].",'".self::esc(self::cut($fitid,100))."','unmatched')");
         }
         sort($dates);
         $ps=$periodStart ?: ($dates[0]??null); $pe=$periodEnd ?: (end($dates)?:null);
@@ -434,7 +616,7 @@ class ZenxChecksRecon
                 }
                 if ($best) {
                     $used[(int)$best['entry_id']]=1; $made++;
-                    self::q("UPDATE zenx_checks_statement_lines SET matched_entry_id=".(int)$best['entry_id'].", match_status='suggested', match_reason='".self::esc($reason)."', match_score=$bestScore WHERE line_id=$lid");
+                    self::q("UPDATE zenx_checks_statement_lines SET matched_entry_id=".(int)$best['entry_id'].", match_status='suggested', match_reason='".self::esc(self::cut($reason,255))."', match_score=$bestScore WHERE line_id=$lid");
                 }
             }
             // refresh line statuses for next pass
@@ -487,7 +669,7 @@ class ZenxChecksRecon
         if (!ZenxChecksManager::canMoney()) return 'Not allowed for your admin profile.';
         $l=self::one("SELECT * FROM zenx_checks_statement_lines WHERE line_id=$lineId");
         if (!$l) return 'Statement line not found.';
-        self::q("UPDATE zenx_checks_statement_lines SET match_status='rejected', match_reason='Suggestion rejected by ".self::esc(ZenxChecksManager::currentAdmin()['name'])."' WHERE line_id=$lineId");
+        self::q("UPDATE zenx_checks_statement_lines SET match_status='rejected', match_reason='".self::esc(self::cut('Suggestion rejected by '.ZenxChecksManager::currentAdmin()['name'],255))."' WHERE line_id=$lineId");
         ZenxChecksManager::audit('statement_match_reject','statement_line',$lineId,['entry_id'=>$l['matched_entry_id']]);
         return '';
     }
@@ -502,7 +684,7 @@ class ZenxChecksRecon
     {
         if (!ZenxChecksManager::canMoney()) return 'Not allowed for your admin profile.';
         if (trim($reason)==='') return 'Give a reason for ignoring this line.';
-        self::q("UPDATE zenx_checks_statement_lines SET match_status='ignored', ignore_reason='".self::esc($reason)."' WHERE line_id=$lineId");
+        self::q("UPDATE zenx_checks_statement_lines SET match_status='ignored', ignore_reason='".self::esc(self::cut($reason,255))."' WHERE line_id=$lineId");
         ZenxChecksManager::audit('statement_line_ignore','statement_line',$lineId,['reason'=>$reason]);
         return '';
     }
@@ -581,14 +763,94 @@ class ZenxChecksRecon
         $s=str_replace(['—','–'],'-',$s);
         if (function_exists('iconv')) { $t=@iconv('UTF-8','ASCII//TRANSLIT//IGNORE',$s); if ($t!==false) $s=$t; }
         $s=trim(preg_replace('/\s+/',' ',$s));
-        return $max>0 ? substr($s,0,$max) : $s;
+        return $max>0 ? mb_substr($s,0,$max) : $s;
     }
-    private static function expName($s): string { return self::expClean(str_replace(':',' -',(string)$s),120); }
+    // Exported names are capped at 31 characters, suffix-preserving below:
+    // QuickBooks Desktop account-name limits are much shorter than the
+    // 120 this used to allow (exact limit unverified against QuickBooks;
+    // 31 is the conservative chart-of-accounts length). Uniqueness is
+    // still computed after the cap, so same-name accounts stay distinct.
+    private static function expName($s): string { return self::expClean(str_replace(':',' -',(string)$s),31); }
+    /** Name shortened to $max with a stable code from its full text (F25):
+     *  QuickBooks allows 41 characters for vendor/other names and 31 for
+     *  account names, and a bill category is an account. Two long names
+     *  that start alike must not land on the same shortened name, and the
+     *  code depends only on the name itself, so it is the same in every
+     *  export. $taken (lowercase keys) forces the code even when the name
+     *  fits, so a category cannot take a bank/fixed account's name. */
+    private static function expShort($s, int $max, array $taken=[]): string
+    {
+        $n=self::expClean(str_replace(':',' -',(string)$s));
+        if (mb_strlen($n)<=$max && !isset($taken[strtolower($n)])) return $n;
+        $end=' #'.substr(md5(strtolower($n)),0,6);
+        return rtrim(mb_substr($n,0,$max-strlen($end))).$end;
+    }
+    /** $base + $suffix, never over the 31-character export-name limit: the
+     *  base is shortened so the suffix is never cut off. */
+    private static function expNameWithSuffix(string $base, string $suffix): string
+    {
+        return rtrim(mb_substr($base,0,max(0,31-mb_strlen($suffix)))).$suffix;
+    }
+    /**
+     * Exported name for every account, account_id => name (F19). Two
+     * accounts may share a name (a "Chase" bank account and a "Chase"
+     * credit card); exported by name alone, a transfer between them
+     * cancels itself out in QuickBooks. So an account whose exported name
+     * is shared gets its type added ("Chase (Bank)" / "Chase (Credit
+     * card)"), and one that still collides (same name, same type) gets its
+     * account_id too ("Chase (Bank) #3"). Names are compared as exported
+     * (after expName(), case-insensitive), inactive accounts count, and
+     * the fixed export account names (Accounts Payable etc.) are reserved.
+     * Computed from the whole account list every time, so an account has
+     * the same exported name in every place and in every account's file.
+     * An account with a name nobody else shares keeps it exactly as before.
+     */
+    private static function exportAccountNames(): array
+    {
+        $reserved=['accounts payable'=>1,'uncategorized expense'=>1,'uncategorized income'=>1,
+            'payroll expenses'=>1,'bank service charges'=>1,'sales tax payable'=>1,
+            'interest income'=>1,'discounts taken'=>1];
+        $base=[]; $type=[]; $counts=[];
+        foreach(self::rows("SELECT account_id, name, account_type FROM zenx_checks_bank_accounts ORDER BY account_id") as $a){
+            $id=(int)$a['account_id'];
+            $n=self::expName(trim((string)($a['name']??''))!=='' ? $a['name'] : 'Checking');
+            $base[$id]=$n!=='' ? $n : 'Checking';
+            $type[$id]=ZenxChecksManager::accountTypeLabel($a);
+            $k=strtolower($base[$id]); $counts[$k]=($counts[$k]??0)+1;
+        }
+        $names=[]; $suffixed=[];
+        foreach($base as $id=>$n){
+            if (($counts[strtolower($n)]??0)>1 || isset($reserved[strtolower($n)])) {
+                $names[$id]=self::expNameWithSuffix($n,' ('.$type[$id].')');
+                $suffixed[$id]=1;
+            } else $names[$id]=$n;
+        }
+        // Still colliding (same name + same type, or a suffixed name that
+        // another account already uses literally): add the account_id,
+        // which belongs to one account only. Plain unique names are left
+        // alone unless they are the ones being collided with repeatedly.
+        for($pass=0;$pass<20;$pass++){
+            $seen=[]; $dup=[];
+            foreach($names as $id=>$n){ $k=strtolower($n); if (isset($seen[$k])){ $dup[$seen[$k]]=1; $dup[$id]=1; } else $seen[$k]=$id; }
+            if (!$dup) break;
+            $anySuffixed=false;
+            foreach(array_keys($dup) as $id) if (isset($suffixed[$id])) $anySuffixed=true;
+            foreach(array_keys($dup) as $id){
+                if ($anySuffixed && !isset($suffixed[$id])) continue;
+                $names[$id]=self::expNameWithSuffix($names[$id],' #'.$id);
+                $suffixed[$id]=1;
+            }
+        }
+        return $names;
+    }
     /** Bank entries + bills in a date range, shared by every export format. */
-    private static function exportData(int $accountId, string $from, string $to): array
+    private static function exportData(int $accountId, string $from, string $to, bool $includeBills=false): array
     {
         $entries=self::rows("SELECT e.*, p.method AS pay_method, p.vendor_id AS pay_vendor_id, v.name AS vendor_name, v.remit_name, v.address1 AS v_address1, v.address2 AS v_address2, v.city AS v_city, v.state AS v_state, v.postcode AS v_postcode FROM zenx_checks_register_entries e LEFT JOIN zenx_checks_payments p ON p.payment_id=e.payment_id LEFT JOIN zenx_checks_vendors v ON v.vendor_id=p.vendor_id WHERE e.account_id=$accountId AND e.entry_date>='$from' AND e.entry_date<='$to' AND e.status<>'void' ORDER BY e.entry_date, e.entry_id");
-        $bills=self::rows("SELECT b.*, v.name AS vendor_name, v.remit_name, v.address1 AS v_address1, v.address2 AS v_address2, v.city AS v_city, v.state AS v_state, v.postcode AS v_postcode, v.phone AS v_phone, v.email AS v_email, v.default_terms_days, v.default_category FROM zenx_checks_bills b JOIN zenx_checks_vendors v ON v.vendor_id=b.vendor_id WHERE b.bill_date>='$from' AND b.bill_date<='$to' AND b.status<>'void' ORDER BY b.bill_date, b.bill_id");
+        // Bills are not tied to one account, so they are only included when
+        // the store ticks the box for ONE account's file (F16) - otherwise
+        // importing two accounts' files would book every bill twice.
+        $bills=!$includeBills ? [] : self::rows("SELECT b.*, v.name AS vendor_name, v.remit_name, v.address1 AS v_address1, v.address2 AS v_address2, v.city AS v_city, v.state AS v_state, v.postcode AS v_postcode, v.phone AS v_phone, v.email AS v_email, v.default_terms_days, v.default_category FROM zenx_checks_bills b JOIN zenx_checks_vendors v ON v.vendor_id=b.vendor_id WHERE b.bill_date>='$from' AND b.bill_date<='$to' AND b.status<>'void' ORDER BY b.bill_date, b.bill_id");
         $allocs=[];
         $payIds=array_filter(array_map(fn($e)=>(int)($e['payment_id']??0),$entries));
         if ($payIds) {
@@ -607,7 +869,7 @@ class ZenxChecksRecon
         $bits=[];
         if ($payee!=='') $bits[]=$payee;
         if (!empty($e['check_number'])) $bits[]='Check #'.(int)$e['check_number'];
-        elseif (!empty($e['pay_method']) && $e['pay_method']!=='check') $bits[]=strtoupper((string)$e['pay_method']).' payment';
+        elseif (!empty($e['pay_method']) && $e['pay_method']!=='check') $bits[]=ZenxChecksManager::paymentMethodLabel($e['pay_method']).' payment';
         elseif (!empty($e['type'])) $bits[]=ucfirst(str_replace('_',' ',(string)$e['type']));
         $pid=(int)($e['payment_id']??0);
         if ($pid && !empty($allocs[$pid])) $bits[]='Inv '.implode(', ',array_map(fn($a)=>$a['invoice_number'],$allocs[$pid]));
@@ -617,19 +879,27 @@ class ZenxChecksRecon
     }
     /**
      * Build an accounting-system export. Returns [filename, content, mime, error].
-     * IIF is full double-entry (bills + bank). CSV/OFX bank formats carry bank
-     * transactions only (checks/deposits/fees/payroll); open bills are not bank
-     * transactions, so they ride in IIF and the generic CSV instead.
+     * IIF is full double-entry (bank, plus bills when $includeBills is set).
+     * CSV/OFX bank formats carry bank transactions only (checks/deposits/
+     * fees/payroll); open bills are not bank transactions, so they ride in
+     * IIF and the generic CSV instead - and only when the store asks, for
+     * one account's file, so importing several accounts cannot double them.
+     * A transfer between the store's own accounts is booked in IIF against
+     * the other account and exported from the source (transfer_out) side
+     * only; bank-statement formats keep each account's own side.
      */
-    public static function accountingExport(string $format, int $accountId, string $from, string $to): array
+    public static function accountingExport(string $format, int $accountId, string $from, string $to, bool $includeBills=false): array
     {
         if (!isset(self::exportFormats()[$format])) return ['','','','Pick an export format.'];
         if (!ZenxChecksManager::validDate($from) || !ZenxChecksManager::validDate($to)) return ['','','','Pick a valid date range.'];
         if ($from>$to) return ['','','','From date is after To date.'];
         $acct=ZenxChecksManager::account($accountId);
         if (!$acct) return ['','','','Pick a bank account.'];
-        [$entries,$bills,$allocs,$lines]=self::exportData($accountId,$from,$to);
-        $bankName=self::expName($acct['name'] ?: 'Checking');
+        [$entries,$bills,$allocs,$lines]=self::exportData($accountId,$from,$to,$includeBills);
+        // Unique exported name per account (F19), the same in every format
+        // and every account's file.
+        $exportNames=self::exportAccountNames();
+        $bankName=$exportNames[$accountId] ?? self::expName($acct['name'] ?: 'Checking');
         $stamp=str_replace('-','',$from).'-'.str_replace('-','',$to);
         $csv=function(array $rows): string {
             $out=fopen('php://temp','r+');
@@ -668,7 +938,9 @@ class ZenxChecksRecon
             return ['zen-books-generic-'.$stamp.'.csv',$csv($rows),'text/csv',''];
         }
         if ($format==='ofx' || $format==='qfx') {
-            $esc=function($s){ return htmlspecialchars(self::expClean($s),ENT_QUOTES,'UTF-8'); };
+            // ENT_NOQUOTES: OFX 1.0 escapes only &, < and > - an apostrophe
+            // stays an apostrophe (O'Brien, not O&#039;Brien).
+            $esc=function($s){ return htmlspecialchars(self::expClean($s),ENT_NOQUOTES,'UTF-8'); };
             $balRow=self::one("SELECT COALESCE(SUM(amount_cents),0) AS s FROM zenx_checks_register_entries WHERE account_id=$accountId AND entry_date<='$to' AND status<>'void'");
             $ledger=(int)($acct['opening_balance_cents']??0)+(int)($balRow['s']??0);
             $acctId='ZENBOOKS'.$accountId.(!empty($acct['account_last4'])?'-'.$acct['account_last4']:'');
@@ -676,8 +948,15 @@ class ZenxChecksRecon
             $o.="<SIGNONMSGSRSV1>\r\n<SONRS>\r\n<STATUS>\r\n<CODE>0\r\n<SEVERITY>INFO\r\n</STATUS>\r\n";
             $o.='<DTSERVER>'.date('YmdHis')."\r\n<LANGUAGE>ENG\r\n<FI>\r\n<ORG>Zen Books\r\n<FID>3000\r\n</FI>\r\n";
             if ($format==='qfx') $o.="<INTU.BID>3000\r\n";
-            $o.="</SONRS>\r\n</SIGNONMSGSRSV1>\r\n<BANKMSGSRSV1>\r\n<STMTTRNRS>\r\n<TRNUID>1\r\n<STATUS>\r\n<CODE>0\r\n<SEVERITY>INFO\r\n</STATUS>\r\n<STMTRS>\r\n<CURDEF>USD\r\n";
-            $o.="<BANKACCTFROM>\r\n<BANKID>000000000\r\n<ACCTID>".$esc($acctId)."\r\n<ACCTTYPE>CHECKING\r\n</BANKACCTFROM>\r\n";
+            $isCard=ZenxChecksManager::accountType($acct)==='card';
+            if ($isCard) {
+                // Credit-card statement form (F16): no BANKID / ACCTTYPE.
+                $o.="</SONRS>\r\n</SIGNONMSGSRSV1>\r\n<CREDITCARDMSGSRSV1>\r\n<CCSTMTTRNRS>\r\n<TRNUID>1\r\n<STATUS>\r\n<CODE>0\r\n<SEVERITY>INFO\r\n</STATUS>\r\n<CCSTMTRS>\r\n<CURDEF>USD\r\n";
+                $o.="<CCACCTFROM>\r\n<ACCTID>".$esc($acctId)."\r\n</CCACCTFROM>\r\n";
+            } else {
+                $o.="</SONRS>\r\n</SIGNONMSGSRSV1>\r\n<BANKMSGSRSV1>\r\n<STMTTRNRS>\r\n<TRNUID>1\r\n<STATUS>\r\n<CODE>0\r\n<SEVERITY>INFO\r\n</STATUS>\r\n<STMTRS>\r\n<CURDEF>USD\r\n";
+                $o.="<BANKACCTFROM>\r\n<BANKID>000000000\r\n<ACCTID>".$esc($acctId)."\r\n<ACCTTYPE>CHECKING\r\n</BANKACCTFROM>\r\n";
+            }
             $o.='<BANKTRANLIST>'."\r\n".'<DTSTART>'.str_replace('-','',$from)."\r\n".'<DTEND>'.str_replace('-','',$to)."\r\n";
             foreach($entries as $e){
                 $amt=(int)$e['amount_cents'];
@@ -687,25 +966,42 @@ class ZenxChecksRecon
                 $o.='<TRNAMT>'.self::expDec($amt)."\r\n";
                 $o.='<FITID>zenbooks-entry-'.(int)$e['entry_id']."\r\n";
                 if (!empty($e['check_number'])) $o.='<CHECKNUM>'.(int)$e['check_number']."\r\n";
-                $o.='<NAME>'.$esc(substr(self::expClean($e['vendor_name'] ?: $e['payee_or_source']),0,32))."\r\n";
-                $o.='<MEMO>'.$esc(substr(self::expDescription($e,$allocs),0,255))."\r\n";
+                $o.='<NAME>'.$esc(mb_substr(self::expClean($e['vendor_name'] ?: $e['payee_or_source']),0,32))."\r\n";
+                $o.='<MEMO>'.$esc(mb_substr(self::expDescription($e,$allocs),0,255))."\r\n";
                 $o.="</STMTTRN>\r\n";
             }
             $o.="</BANKTRANLIST>\r\n<LEDGERBAL>\r\n<BALAMT>".self::expDec($ledger)."\r\n<DTASOF>".str_replace('-','',$to)."\r\n</LEDGERBAL>\r\n";
-            $o.="</STMTRS>\r\n</STMTTRNRS>\r\n</BANKMSGSRSV1>\r\n</OFX>\r\n";
+            $o.=$isCard ? "</CCSTMTRS>\r\n</CCSTMTTRNRS>\r\n</CREDITCARDMSGSRSV1>\r\n</OFX>\r\n"
+                        : "</STMTRS>\r\n</STMTTRNRS>\r\n</BANKMSGSRSV1>\r\n</OFX>\r\n";
             return ['zen-books-'.$stamp.'.'.$format,$o,'application/x-ofx',''];
         }
 
         // ---- QuickBooks Desktop IIF: bills + bank, balanced double-entry ----
-        $accounts=[$bankName=>'BANK','Accounts Payable'=>'AP','Uncategorized Expense'=>'EXP',
+        $iifType=function($a): string { return ZenxChecksManager::accountType($a)==='card' ? 'CCARD' : 'BANK'; };
+        // Paired transfer entries share a source_ref ('transfer-...'): find
+        // the other account so a transfer books against it, never as
+        // Uncategorized expense/income (F16).
+        $transferOther=[];
+        $trefs=[];
+        foreach($entries as $e) if (in_array($e['type'],['transfer_out','transfer_in'],true) && strpos((string)($e['source_ref']??''),'transfer-')===0) $trefs[(string)$e['source_ref']]=1;
+        if ($trefs) {
+            $in=implode(',',array_map(fn($r)=>"'".ZenxChecksManager::esc($r)."'",array_keys($trefs)));
+            foreach(self::rows("SELECT e.source_ref, a.account_id AS acct_id, a.name AS acct_name, a.account_type FROM zenx_checks_register_entries e JOIN zenx_checks_bank_accounts a ON a.account_id=e.account_id WHERE e.source_ref IN ($in) AND e.account_id<>$accountId AND e.status<>'void'") as $p) $transferOther[(string)$p['source_ref']]=$p;
+        }
+        $accounts=[$bankName=>$iifType($acct),'Accounts Payable'=>'AP','Uncategorized Expense'=>'EXP',
             'Uncategorized Income'=>'INC','Payroll Expenses'=>'EXP','Bank Service Charges'=>'EXP',
             'Sales Tax Payable'=>'OCLIAB','Interest Income'=>'INC','Discounts Taken'=>'INC'];
-        $billAccount=function(array $b) use ($lines): string {
-            foreach(($lines[(int)$b['bill_id']]??[]) as $l) if (trim((string)($l['category']??''))!=='') return self::expName($l['category']);
-            if (trim((string)($b['default_category']??''))!=='') return self::expName($b['default_category']);
+        // Category names must not collide with a bank account or a fixed
+        // non-expense account (a category called Chase beside a Chase
+        // bank account); fixed expense names may merge on purpose.
+        $taken=array_change_key_case(array_flip($exportNames)+['Accounts Payable'=>1,'Uncategorized Income'=>1,'Sales Tax Payable'=>1,'Interest Income'=>1,'Discounts Taken'=>1]);
+        $billAccount=function(array $b) use ($lines,$taken): string {
+            foreach(($lines[(int)$b['bill_id']]??[]) as $l) if (trim((string)($l['category']??''))!=='') return self::expShort($l['category'],31,$taken);
+            if (trim((string)($b['default_category']??''))!=='') return self::expShort($b['default_category'],31,$taken);
             return 'Uncategorized Expense';
         };
         foreach($bills as $b){ $a=$billAccount($b); if (!isset($accounts[$a])) $accounts[$a]='EXP'; }
+        foreach($transferOther as $p){ $a=$exportNames[(int)$p['acct_id']] ?? self::expName($p['acct_name']); if (!isset($accounts[$a])) $accounts[$a]=$iifType($p); }
         $vendors=[];
         foreach($bills as $b) $vendors[(int)$b['vendor_id']]=$b;
         foreach($entries as $e) if (!empty($e['pay_vendor_id'])) $vendors[(int)$e['pay_vendor_id']]=$e;
@@ -717,7 +1013,7 @@ class ZenxChecksRecon
         foreach($vendors as $v){
             $addr3=trim(($v['v_city']??'').', '.($v['v_state']??'').' '.($v['v_postcode']??''),', ');
             $terms=isset($v['default_terms_days'])?ZenxChecksManager::termsLabel($v['default_terms_days']):'';
-            $L[]="VEND\t".self::expName($v['vendor_name'])."\t".self::expClean($v['v_address1']??'')."\t".self::expClean($v['v_address2']??'')."\t".self::expClean($addr3)."\t".self::expClean($v['v_phone']??'')."\t".self::expClean($v['v_email']??'')."\t".$terms;
+            $L[]="VEND\t".self::expShort($v['vendor_name'],41)."\t".self::expClean($v['v_address1']??'')."\t".self::expClean($v['v_address2']??'')."\t".self::expClean($addr3)."\t".self::expClean($v['v_phone']??'')."\t".self::expClean($v['v_email']??'')."\t".$terms;
         }
         $L[]="!TRNS\tTRNSID\tTRNSTYPE\tDATE\tACCNT\tNAME\tAMOUNT\tDOCNUM\tMEMO\tCLEAR\tDUEDATE\tPAYMETH\tADDR1\tADDR2\tADDR3";
         $L[]="!SPL\tSPLID\tTRNSTYPE\tDATE\tACCNT\tNAME\tAMOUNT\tDOCNUM\tMEMO\tCLEAR";
@@ -725,11 +1021,11 @@ class ZenxChecksRecon
         $tid=0;
         $trns=function(string $type,string $date,string $accnt,string $name,int $amt,string $doc,string $memo,string $clear='N',string $due='',string $paymeth='',array $addr=['','','']) use (&$L,&$tid){
             $tid++;
-            $L[]="TRNS\t".$tid."\t".$type."\t".self::expDateUS($date)."\t".$accnt."\t".self::expName($name)."\t".self::expDec($amt)."\t".self::expClean($doc,30)."\t".self::expClean($memo,255)."\t".$clear."\t".($due?self::expDateUS($due):'')."\t".self::expClean($paymeth,20)."\t".self::expClean($addr[0])."\t".self::expClean($addr[1])."\t".self::expClean($addr[2]);
+            $L[]="TRNS\t".$tid."\t".$type."\t".self::expDateUS($date)."\t".$accnt."\t".self::expShort($name,41)."\t".self::expDec($amt)."\t".self::expClean($doc,30)."\t".self::expClean($memo,255)."\t".$clear."\t".($due?self::expDateUS($due):'')."\t".self::expClean($paymeth,20)."\t".self::expClean($addr[0])."\t".self::expClean($addr[1])."\t".self::expClean($addr[2]);
             return $tid;
         };
         $spl=function(int $id,string $type,string $date,string $accnt,string $name,int $amt,string $doc,string $memo,string $clear='N') use (&$L){
-            $L[]="SPL\t".$id."\t".$type."\t".self::expDateUS($date)."\t".$accnt."\t".self::expName($name)."\t".self::expDec($amt)."\t".self::expClean($doc,30)."\t".self::expClean($memo,255)."\t".$clear;
+            $L[]="SPL\t".$id."\t".$type."\t".self::expDateUS($date)."\t".$accnt."\t".self::expShort($name,41)."\t".self::expDec($amt)."\t".self::expClean($doc,30)."\t".self::expClean($memo,255)."\t".$clear;
         };
         // Bills: AP credit, expense debit. Credit memos (negative) flip naturally.
         foreach($bills as $b){
@@ -751,12 +1047,24 @@ class ZenxChecksRecon
                 // already booked the expense — no double-count).
                 $invs=!empty($allocs[$pid])?implode(', ',array_map(fn($a)=>$a['invoice_number'],$allocs[$pid])):'';
                 $discount=0; if (!empty($allocs[$pid])) foreach($allocs[$pid] as $a) $discount+=(int)$a['discount_cents'];
-                $paymeth=['check'=>'Check','ach'=>'ACH','card'=>'Card','cash'=>'Cash','other'=>'Other'][$e['pay_method']??'check']??'Check';
+                $paymeth=['check'=>'Check','ach'=>'ACH','paypal'=>'PayPal','portal_card'=>'Portal card','card'=>'Card','cash'=>'Cash','other'=>'Other'][$e['pay_method']??'']??'Other';
                 $memo=self::expDescription($e,$allocs);
                 $addr=[$e['v_address1']??'',$e['v_address2']??'',trim(($e['v_city']??'').', '.($e['v_state']??'').' '.($e['v_postcode']??''),', ')];
                 $id=$trns('BILLPMT',$e['entry_date'],$bankName,$e['vendor_name'],$amt,$doc,$memo,$clear,'',$paymeth,$addr);
                 $spl($id,'BILLPMT',$e['entry_date'],'Accounts Payable',$e['vendor_name'],-$amt+$discount,$invs,$memo,$clear);
                 if ($discount!==0) $spl($id,'BILLPMT',$e['entry_date'],'Discounts Taken',$e['vendor_name'],-$discount,$invs,'Discount taken',$clear);
+                $L[]="ENDTRNS";
+                continue;
+            }
+            if (in_array($e['type'],['transfer_out','transfer_in'],true) && isset($transferOther[(string)($e['source_ref']??'')])) {
+                // Own-account transfer: exported from the source account's
+                // file only, split against the other account. Skipping the
+                // transfer_in side keeps importing both files from doubling
+                // it, and it is never expense or income.
+                if ($e['type']==='transfer_in') continue;
+                $otherName=$exportNames[(int)$transferOther[(string)$e['source_ref']]['acct_id']] ?? self::expName($transferOther[(string)$e['source_ref']]['acct_name']);
+                $id=$trns('TRANSFER',$e['entry_date'],$bankName,$otherName,$amt,$doc,self::expDescription($e,$allocs),$clear);
+                $spl($id,'TRANSFER',$e['entry_date'],$otherName,$otherName,-$amt,$doc,self::expDescription($e,$allocs),$clear);
                 $L[]="ENDTRNS";
                 continue;
             }

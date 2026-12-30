@@ -18,7 +18,21 @@ class ZenxChecksPdf
     }
     public static function validStyle($s): string
     {
-        return ($s!==null && isset(self::styles()[$s])) ? $s : 'voucher_top';
+        return (is_string($s) && isset(self::styles()[$s])) ? $s : 'voucher_top';
+    }
+    /** FPDF core fonts are Windows-1252. Decode any HTML entities Zen Cart
+     *  admin stored in text fields, then convert UTF-8 to Windows-1252 so
+     *  &, quotes and accented letters print as themselves (v1.1.0). */
+    public static function pdfText($v): string
+    {
+        if (is_array($v)||is_object($v)) return '';
+        $s=html_entity_decode((string)$v, ENT_QUOTES, 'UTF-8');
+        if (function_exists('mb_convert_encoding')) {
+            $out=mb_convert_encoding($s, 'Windows-1252', 'UTF-8');
+        } else {
+            $out=@iconv('UTF-8', 'Windows-1252//IGNORE', $s);
+        }
+        return $out===false ? $s : $out;
     }
     public static function defaultStyle(): string
     {
@@ -41,7 +55,8 @@ class ZenxChecksPdf
             elseif (defined('DIR_WS_CLASSES') && is_file(DIR_WS_CLASSES . 'fpdf/fpdf.php')) require_once DIR_WS_CLASSES . 'fpdf/fpdf.php';
             else throw new RuntimeException('Bundled FPDF library is missing from the Zen Books package.');
         }
-        $pdf=new FPDF('P','in','Letter');
+        require_once dirname(__DIR__,2) . '/includes/classes/ZenxChecksFpdf.php';
+        $pdf=new ZenxChecksFpdf('P','in','Letter');
         $pdf->SetAutoPageBreak(false);
         return $pdf;
     }
@@ -69,7 +84,13 @@ class ZenxChecksPdf
         $pdf->SetXY(($w-2.25)+$ox+$amx, $top+1.39+$oy+$amy); $pdf->Cell(1.65,0.3,number_format($amt/100,2),0,0,'R');
         $pdf->SetFont('Helvetica','',10);
         $pdf->SetXY(0.7*$scale+$ox, $top+1.62+$oy); $pdf->Cell(6.6*$scale,0.3,ZenxChecksManager::amountInWords($amt).' DOLLARS');
-        $pdf->SetXY(0.7*$scale+$ox, $top+2.75+$oy); $pdf->Cell(3.8*$scale,0.25,$memo);
+        // Printed memo must stay left of the signature line: FPDF Cell text
+        // overflows its width, so clip by measured width (internal notes in
+        // a long memo never print across the signature area).
+        $memoW=3.6*$scale; $memoPrint=self::pdfText(trim(preg_replace('/\s+/',' ',$memo)));
+        while ($memoPrint!=='' && $pdf->GetStringWidth($memoPrint)>$memoW) $memoPrint=rtrim(substr($memoPrint,0,-1));
+        if ($memoPrint!==self::pdfText(trim(preg_replace('/\s+/',' ',$memo))) && strlen($memoPrint)>3) $memoPrint=rtrim(substr($memoPrint,0,-3)).'...';
+        $pdf->SetXY(0.7*$scale+$ox, $top+2.75+$oy); $pdf->CellConverted($memoW,0.25,$memoPrint); // already pdfText()-converted for measuring; converting again prints accents as ? (F11)
         if ($sigPath) { try { $pdf->Image($sigPath, ($w-2.9)+$ox, $top+2.45+$oy, 2.2, 0.55); } catch (Throwable $e) { /* damaged signature: print without it */ } }
         $pdf->SetFont('Helvetica','',10);
         $y=$top+2.0+$oy;
@@ -133,26 +154,29 @@ class ZenxChecksPdf
                 self::drawCheck($pdf,self::checkTop($style),$ox,$oy,$payee,$amt,$date,$memo,$addr,$sig);
                 foreach(self::stubTops($style) as $stubTop){
                     $pdf->SetFont('Helvetica','B',11);
-                    $pdf->SetXY(0.6,$stubTop); $pdf->Cell(5,0.3,$payee);
+                    // Voucher stock pre-prints company name (left) and check
+                    // number (right) at the stub top; printed stub content
+                    // starts below that header so nothing overlaps it.
+                    $pdf->SetXY(0.6,$stubTop+0.30); $pdf->Cell(5,0.3,$payee);
                     $pdf->SetFont('Helvetica','',10);
-                    $pdf->SetXY(5.6,$stubTop); $pdf->Cell(2.3,0.3,($preview?'PREVIEW (no check #)':'Check #'.($p['check_number']??'')).'  '.$date,0,0,'R');
-                    $y=$stubTop+0.45;
+                    $pdf->SetXY(5.6,$stubTop+0.30); $pdf->Cell(2.3,0.3,($preview?'PREVIEW (no check #)':'Check #'.($p['check_number']??'')).'  '.$date,0,0,'R');
+                    $y=$stubTop+0.68;
                     $pdf->SetFont('Helvetica','B',9);
                     foreach([['Invoice',0.6,2.2],['Date',2.9,1.2],['Bill amount',4.2,1.3],['Discount',5.6,1.1],['Paid',6.8,1.1]] as [$h,$x,$w]){
                         $pdf->SetXY($x,$y); $pdf->Cell($w,0.25,$h,0,0,$x>4?'R':'L');
                     }
-                    $y+=0.3; $pdf->SetFont('Helvetica','',10);
+                    $y+=0.27; $pdf->SetFont('Helvetica','',10);
                     foreach(($p['_allocations'] ?? ZenxChecksManager::allocations((int)$p['payment_id'])) as $a){
                         $pdf->SetXY(0.6,$y); $pdf->Cell(2.2,0.25,$a['invoice_number']);
                         $pdf->SetXY(2.9,$y); $pdf->Cell(1.2,0.25,date('m/d/Y',strtotime($a['bill_date'])));
                         $pdf->SetXY(4.2,$y); $pdf->Cell(1.3,0.25,number_format(((int)$a['bill_amount'])/100,2),0,0,'R');
                         $pdf->SetXY(5.6,$y); $pdf->Cell(1.1,0.25,((int)$a['discount_cents'])?number_format(((int)$a['discount_cents'])/100,2):'',0,0,'R');
                         $pdf->SetXY(6.8,$y); $pdf->Cell(1.1,0.25,number_format(((int)$a['amount_cents'])/100,2),0,0,'R');
-                        $y+=0.27; if ($y>$stubTop+2.7) break;
+                        $y+=0.25; if ($y>$stubTop+2.65) break;
                     }
                     $pdf->SetFont('Helvetica','B',11);
-                    $pdf->SetXY(5.6,$stubTop+2.85); $pdf->Cell(2.3,0.3,'Total '.ZenxChecksManager::money($amt),0,0,'R');
-                    if (!empty($p['account_number'])){ $pdf->SetFont('Helvetica','',9); $pdf->SetXY(0.6,$stubTop+2.85); $pdf->Cell(4,0.3,'Account #'.$p['account_number']); }
+                    $pdf->SetXY(5.6,$stubTop+2.92); $pdf->Cell(2.3,0.3,'Total '.ZenxChecksManager::money($amt),0,0,'R');
+                    if (!empty($p['account_number'])){ $pdf->SetFont('Helvetica','',9); $pdf->SetXY(0.6,$stubTop+2.92); $pdf->Cell(4,0.3,'Account #'.$p['account_number']); }
                 }
             }
             if ($preview && (($i+1)%$perPage===0 || $i===count($payments)-1)) self::watermark($pdf);
@@ -208,11 +232,11 @@ class ZenxChecksPdf
     {
         $m=function($c){ return number_format(((int)$c)/100,2); };
         $pdf->SetFont('Helvetica','B',11);
-        $pdf->SetXY(0.6,$stubTop); $pdf->Cell(5,0.3,$emp['name']);
+        $pdf->SetXY(0.6,$stubTop+0.30); $pdf->Cell(5,0.3,$emp['name']);
         $pdf->SetFont('Helvetica','',10);
-        $pdf->SetXY(4.6,$stubTop); $pdf->Cell(3.3,0.3,($preview?'PREVIEW (no check #)':'Check #'.$it['check_number']).'  Pay date '.date('m/d/Y',strtotime($run['pay_date'])),0,0,'R');
-        $pdf->SetXY(0.6,$stubTop+0.3); $pdf->Cell(7,0.25,'Pay period '.$run['period_start'].' to '.$run['period_end']);
-        $y=$stubTop+0.62;
+        $pdf->SetXY(4.6,$stubTop+0.30); $pdf->Cell(3.3,0.3,($preview?'PREVIEW (no check #)':'Check #'.$it['check_number']).'  Pay date '.date('m/d/Y',strtotime($run['pay_date'])),0,0,'R');
+        $pdf->SetXY(0.6,$stubTop+0.58); $pdf->Cell(7,0.25,'Pay period '.$run['period_start'].' to '.$run['period_end']);
+        $y=$stubTop+0.86;
         $left=[]; $right=[];
         foreach(ZenxChecksPayroll::itemLines((int)$it['item_id']) as $l){
             if ($l['kind']==='earning') {
@@ -235,24 +259,24 @@ class ZenxChecksPdf
             if (isset($left[$k])){ $pdf->SetXY(0.6,$y); $pdf->Cell(2.6,0.22,$left[$k][0]); $pdf->SetXY(3.2,$y); $pdf->Cell(0.9,0.22,$left[$k][1],0,0,'R'); }
             if (isset($right[$k])){ $pdf->SetXY(4.4,$y); $pdf->Cell(2.5,0.22,$right[$k][0]); $pdf->SetXY(6.9,$y); $pdf->Cell(1.0,0.22,$right[$k][1],0,0,'R'); }
             $y+=0.23;
-            if ($y>$stubTop+2.45) break;
+            if ($y>$stubTop+2.55) break;
         }
         $pdf->SetFont('Helvetica','B',11);
-        $pdf->SetXY(0.6,$stubTop+2.55); $pdf->Cell(3.5,0.3,'Net pay '.$m($it['net_cents']));
+        $pdf->SetXY(0.6,$stubTop+2.68); $pdf->Cell(3.5,0.3,'Net pay '.$m($it['net_cents']));
         $pdf->SetFont('Helvetica','',9);
-        $pdf->SetXY(4.0,$stubTop+2.55);
+        $pdf->SetXY(4.0,$stubTop+2.68);
         $pdf->Cell(3.9,0.3,'YTD gross '.$m($it['ytd_gross_cents']).'  YTD net '.$m($it['ytd_net_cents']),0,0,'R');
-        $pdf->SetXY(4.0,$stubTop+2.8);
+        $pdf->SetXY(4.0,$stubTop+2.92);
         $pdf->Cell(3.9,0.25,'YTD fed '.$m($it['ytd_federal_cents']).'  SS '.$m($it['ytd_ss_tax_cents']).'  Med '.$m($it['ytd_medicare_tax_cents']),0,0,'R');
     }
 
-    /** Installer bill / work order PDF (no signature lines): WO number = order number, INST lines
+    /** Installer bill / work order PDF (no signature lines): WO number = order number, labor lines
      *  only, at installer prices with qty and line amount (qty x installer price) plus installer
      *  total; no materials, no customer prices. */
     public static function renderWorkOrder(array $d, string $payee=''): string
     {
         $o=$d['order']; $pdf=self::newPdf(); $pdf->SetAutoPageBreak(true,0.6); $pdf->AddPage();
-        $t=function($v){ return iconv('UTF-8','windows-1252//TRANSLIT',(string)$v) ?: (string)$v; };
+        $t=function($v){ return (string)$v; }; // Cell/MultiCell convert via pdfText()
         $pdf->SetFont('Helvetica','B',20); $pdf->SetXY(0.6,0.5);
         $pdf->Cell(5.0,0.4,$t('WORK ORDER '.$d['wo']));
         $pdf->SetFont('Helvetica','',11); $pdf->SetXY(5.6,0.55);
@@ -265,21 +289,21 @@ class ZenxChecksPdf
         $pdf->SetFont('Helvetica','',11); $y+=0.28;
         $left=array_merge([($o['customers_name']??'').(!empty($o['customers_company'])?' / '.$o['customers_company']:'')],$addr);
         if(!empty($o['customers_telephone'])) $left[]='Phone: '.$o['customers_telephone'];
-        $right=array_filter([$payee,'Installation labor only']);
+        $right=array_filter([$payee,'Labor only']);
         for($i=0;$i<max(count($left),count($right));$i++){
             if(isset($left[$i])){ $pdf->SetXY(0.6,$y); $pdf->Cell(3.7,0.24,$t($left[$i])); }
             if(isset($right[$i])){ $pdf->SetXY(4.4,$y); $pdf->Cell(3.5,0.24,$t($right[$i])); }
             $y+=0.24;
         }
         $y+=0.25;
-        $cols=[['Model',1.1,'L'],['Installation',3.7,'L'],['Qty',0.85,'R'],['Installer price',1.0,'R'],['Amount',1.05,'R']];
+        $cols=[['Model',1.1,'L'],['Labor',3.7,'L'],['Qty',0.85,'R'],['Installer price',1.0,'R'],['Amount',1.05,'R']];
         $pdf->SetFillColor(235,238,245); $pdf->SetFont('Helvetica','B',10); $x=0.6; $pdf->SetXY($x,$y);
         foreach($cols as $c){ $pdf->Cell($c[1],0.32,$t($c[0]),1,0,$c[2],true); }
         $y+=0.32; $pdf->SetFont('Helvetica','',10);
         $fmtQty=function($q){ $q=(float)$q; return rtrim(rtrim(number_format($q,2,'.',''),'0'),'.'); };
         foreach($d['lines'] as $l){
             $desc=$l['name'].($l['attributes']?' ('.implode('; ',$l['attributes']).')':'');
-            $lines=max(1,(int)ceil($pdf->GetStringWidth($t($desc))/3.5));
+            $lines=max(1,(int)ceil($pdf->GetStringWidth(self::pdfText($desc))/3.5)); // measure converted text; MultiCell converts once for print
             $h=max(0.32,$lines*0.2+0.12);
             if($y+$h>9.6){ $pdf->AddPage(); $y=0.6; }
             $pdf->SetXY(0.6,$y); $pdf->Cell(1.1,$h,$t($l['model']),1);
@@ -296,7 +320,7 @@ class ZenxChecksPdf
         $y+=0.35; $pdf->SetFont('Helvetica','',10);
         $pdf->SetXY(0.6,$y); $pdf->MultiCell(7.7,0.24,$t('Notes: ___________________________________________________________________________'."\n".'___________________________________________________________________________________'));
         $pdf->SetFont('Helvetica','I',9); $pdf->SetXY(0.6,10.35);
-        $pdf->Cell(7.7,0.25,$t($d['wo'].' = order #'.(int)$o['orders_id'].' - installation only, installer prices.'));
+        $pdf->Cell(7.7,0.25,$t($d['wo'].' = order #'.(int)$o['orders_id'].' - labor only, installer prices.'));
         return $pdf->Output('S');
     }
     public static function alignmentTest(int $accountId, $style=null): string
