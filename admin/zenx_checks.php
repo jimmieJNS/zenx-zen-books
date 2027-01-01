@@ -296,6 +296,15 @@ if ($_SERVER['REQUEST_METHOD']==='POST') {
         if (!$err && !empty($_FILES['bill_file']['name'])) $err=ZenxChecksManager::attachBillFile($billId,$_FILES['bill_file']);
         if (!$err) { $msg='Bill entered.'; $vv=ZenxChecksManager::vendor((int)($_POST['vendor_id']??'')); $warn=$vv?ZenxChecksManager::creditWarning($vv):''; if ($warn) $msg.=' WARNING: '.$warn; }
         $view='bills';
+    } elseif ($action==='archive_bill' || $action==='unarchive_bill') {
+        $zbArch=$action==='archive_bill';
+        $err=ZenxChecksManager::archiveBill((int)($_POST['bill_id']??0),$zbArch);
+        if (!$err) $msg=$zbArch?'Bill archived — it is under the Archived tab. Amounts and payments are unchanged.':'Bill moved back to the Paid tab.';
+        $view='bills';
+    } elseif ($action==='archive_all_paid') {
+        [$zbArchN,$err]=ZenxChecksManager::archiveAllPaidBills();
+        if (!$err) $msg=$zbArchN>0 ? $zbArchN.' paid bill'.($zbArchN===1?'':'s').' archived — find them under the Archived tab. Amounts and payments are unchanged.' : 'No paid bills waiting to archive.';
+        $view='bills';
     } elseif ($action==='pay_run') {
         [$items,$err]=zb_pay_items();
         $method=(string)($_POST['method']??'check');
@@ -659,6 +668,7 @@ if ($_SERVER['REQUEST_METHOD']==='POST') {
     } else unset($_SESSION['zb_refill']);
     $zbExtra=isset($_POST['account_id'])?'account_id='.(int)$_POST['account_id']:'';
     if ($view==='payroll' && !empty($_POST['employee_id'])) $zbExtra.=($zbExtra?'&':'').'employee_id='.(int)$_POST['employee_id'];
+    if ($view==='bills' && in_array(($_POST['bill_filter']??''),['open','paid','archived','all'],true)) $zbExtra.=($zbExtra?'&':'').'bill_filter='.$_POST['bill_filter'];
     zen_redirect(zb_url($view,$zbExtra));
 }
 
@@ -780,7 +790,7 @@ body.zenx-admin-skin.zenx-dark .zb-unsaved{color:#fde68a;background:#4a3a17}
 <div class="zb-tabs"><?php foreach($tabs as $k=>$label): ?><a class="<?php echo $tabOn===$k?'on':''; ?>" href="<?php echo $k==='remote' ? zb_remote_check_url('dashboard') : ($k==='melio' ? zb_melio_url('dashboard') : zb_url($k)); ?>"><?php echo $label; ?></a><?php endforeach; ?></div>
 <?php $zbHelp=[
  'dashboard'=>'Bank available balance and store profit side by side — labor profit stays separate and is never combined into store profit. Check the due-date tracker and tax reserve before spending.',
- 'bills'=>'Enter each vendor/contractor invoice once (same vendor + invoice # twice is blocked). Attach the bill PDF/photo/email if you have it. Credit memo = negative amount.',
+ 'bills'=>'Enter each vendor/contractor invoice once (same vendor + invoice # twice is blocked). Attach the bill PDF/photo/email if you have it. Credit memo = negative amount. The list opens on Open bills; Paid bills can be Archived to clear the list (nothing is deleted — Archived and All tabs still show them, and reports still count them).',
  'pay'=>'Tick Pay in full per bill (or type a partial Pay $; blank = skip). Preview is watermarked, uses no check number and records nothing. Record & Print is the real thing — one check per vendor.',
  'vendors'=>'Vendor = materials/supplies. Contractor = person/crew doing work, paid through Bills / Pay Bills and 1099-tracked, never W-2 payroll. Archive hides a payee from pick lists (and Melio sync); history is kept.',
  'register'=>'Every check, deposit, fee and transfer with running balance. Void needs a reason and reopens the bills. Confirm suggested deposits only after adjusting to the real bank deposit.',
@@ -795,7 +805,7 @@ body.zenx-admin-skin.zenx-dark .zb-unsaved{color:#fde68a;background:#4a3a17}
 ]; $zbHelpText=$zbHelp[$view]??$zbHelp[$tabOn]??''; ?>
 <div class="zb-card"><h2><?php echo zb_e($tabs[$tabOn]??'Zen Books'); ?></h2>
 <?php if ($zbHelpText!==''): ?><p class="zb-sub"><?php echo zb_e($zbHelpText); ?></p><?php endif; ?>
-<div class="zb-chips"><span class="zb-chip"><?php echo zb_e($tabs[$tabOn]??($view==='restricted'?'Restricted':$view)); ?></span><?php if ($zbCanMoney): ?><span class="zb-chip"><?php echo count($accounts); ?> account<?php echo count($accounts)===1?'':'s'; ?></span><?php endif; ?><span class="zb-chip"><?php echo $zbCanMoney?'Money access: dashboard / register / attachments / print / void / settings':'Bill entry only: view + enter bills and vendors'; ?></span><span class="zb-chip">v1.2.5</span></div></div>
+<div class="zb-chips"><span class="zb-chip"><?php echo zb_e($tabs[$tabOn]??($view==='restricted'?'Restricted':$view)); ?></span><?php if ($zbCanMoney): ?><span class="zb-chip"><?php echo count($accounts); ?> account<?php echo count($accounts)===1?'':'s'; ?></span><?php endif; ?><span class="zb-chip"><?php echo $zbCanMoney?'Money access: dashboard / register / attachments / print / void / settings':'Bill entry only: view + enter bills and vendors'; ?></span><span class="zb-chip">v1.2.8</span></div></div>
 <div class="zb-toolbar"><div class="zb-grow"><label for="zbSearch">Search this page</label>
 <input type="search" id="zbSearch" placeholder="Vendor, invoice, amount, setting&hellip;" style="width:100%"></div>
 <button type="button" id="zbExpand">Expand all</button>
@@ -1084,11 +1094,28 @@ Category <input name="default_category" maxlength="100" value="<?php echo $zbEv(
 <label class="zb-field"><span>Category</span><input name="category" maxlength="100" placeholder="Materials / Freight / Rent"></label></p>
 <p><label class="zb-field"><span>Attach bill PDF/photo/email</span><input type="file" name="bill_file" accept=".pdf,.jpg,.jpeg,.png,.eml,.msg"></label></p>
 <button type="submit">Enter Bill</button></form></div>
-<div class="zb-card"><table><tr><th>Payee</th><th>Invoice</th><th>Due</th><th>Days left</th><th>Status</th><th class="r">Amount</th><th class="r">Balance</th><th>File</th></tr>
-<?php foreach(ZenxChecksManager::bills() as $b): ?><tr><td><?php echo zb_e($b['vendor_name']); ?></td><td><?php echo zb_e($b['invoice_number']); ?></td><td><?php echo zb_e($b['due_date']); ?></td><td><?php echo in_array($b['status'],['open','partial'],true)?'<strong>'.zb_e(ZenxChecksManager::dueLabel($b['due_date'])).'</strong>':''; ?></td><td><?php echo zb_e($b['status']); ?></td>
+<?php $zbBillFilter=in_array(($_GET['bill_filter']??''),['open','paid','archived','all'],true)?$_GET['bill_filter']:'open';
+$zbBillPage=max(1,(int)($_GET['bill_page']??1));
+[$zbBillRows,$zbBillTotal,$zbBillCounts,$zbBillPage,$zbBillPages]=ZenxChecksManager::billsFiltered($zbBillFilter,$zbBillPage,25);
+$zbBillTabs=['open'=>'Open','paid'=>'Paid','archived'=>'Archived','all'=>'All']; ?>
+<div class="zb-card"><h2>Bills</h2>
+<div class="zb-tabs" style="position:static;margin:6px 0 12px;padding:0;background:transparent">
+<?php foreach($zbBillTabs as $zbFk=>$zbFl): ?><a class="<?php echo $zbBillFilter===$zbFk?'on':''; ?>" href="<?php echo zb_url('bills','bill_filter='.$zbFk); ?>"><?php echo $zbFl; ?> (<?php echo (int)$zbBillCounts[$zbFk]; ?>)</a><?php endforeach; ?>
+<?php if ($zbBillFilter==='paid' && $zbBillCounts['paid']>0): ?><form method="post" style="display:inline" onsubmit="return confirm(<?php echo htmlspecialchars(json_encode('Archive all '.$zbBillCounts['paid'].' paid bills? They move to the Archived tab — nothing is deleted and amounts/payments do not change.'),ENT_QUOTES,'UTF-8'); ?>)"><?php echo $tokenField; ?><input type="hidden" name="zb_action" value="archive_all_paid"><input type="hidden" name="bill_filter" value="archived"><button type="submit" style="font-size:15px;padding:10px 18px">Archive all paid (<?php echo (int)$zbBillCounts['paid']; ?>)</button></form><?php endif; ?>
+</div>
+<p><small><?php echo $zbBillFilter==='open'?'Open and partially paid bills, soonest due first.':($zbBillFilter==='paid'?'Paid bills not yet archived, newest first. Archive clears them off this list — history, reports and exports still include them.':($zbBillFilter==='archived'?'Archived paid bills. Unarchive moves one back to Paid.':'Every bill, including archived.')); ?>
+Showing <?php echo count($zbBillRows); ?> of <?php echo (int)$zbBillTotal; ?><?php echo $zbBillPages>1?' — page '.$zbBillPage.' of '.$zbBillPages:''; ?>.</small></p>
+<table><tr><th>Payee</th><th>Invoice</th><th>Due</th><th>Days left</th><th>Status</th><th class="r">Amount</th><th class="r">Balance</th><th>File</th><th></th></tr>
+<?php if (!$zbBillRows): ?><tr><td colspan="9"><small>No <?php echo strtolower($zbBillTabs[$zbBillFilter]); ?> bills.</small></td></tr><?php endif; ?>
+<?php foreach($zbBillRows as $b): ?><tr><td><?php echo zb_e($b['vendor_name']); ?></td><td><?php echo zb_e($b['invoice_number']); ?></td><td><?php echo zb_e($b['due_date']); ?></td><td><?php echo in_array($b['status'],['open','partial'],true)?'<strong>'.zb_e(ZenxChecksManager::dueLabel($b['due_date'])).'</strong>':''; ?></td><td><?php echo zb_e($b['status']); ?><?php echo !empty($b['archived'])?' <span class="zb-badge">archived</span>':''; ?></td>
 <td class="r"><?php echo ZenxChecksManager::money((int)$b['amount_cents']); ?></td><td class="r"><?php echo ZenxChecksManager::money((int)$b['balance_cents']); ?></td>
-<td><?php $zbBillFiles=ZenxChecksManager::billFiles((int)$b['bill_id']); if ($zbCanMoney): foreach($zbBillFiles as $f): ?><a target="_blank" href="<?php echo zb_url('bill_file','file_id='.(int)$f['file_id']); ?>"><?php echo zb_e($f['original_filename']); ?></a> <?php endforeach; elseif ($zbBillFiles): ?><small>Attachment on file — download restricted to allowed profiles</small><?php endif; ?></td></tr><?php endforeach; ?>
-</table></div>
+<td><?php $zbBillFiles=ZenxChecksManager::billFiles((int)$b['bill_id']); if ($zbCanMoney): foreach($zbBillFiles as $f): ?><a target="_blank" href="<?php echo zb_url('bill_file','file_id='.(int)$f['file_id']); ?>"><?php echo zb_e($f['original_filename']); ?></a> <?php endforeach; elseif ($zbBillFiles): ?><small>Attachment on file — download restricted to allowed profiles</small><?php endif; ?></td>
+<td><?php if (!empty($b['archived'])): ?><form method="post" style="display:inline"><?php echo $tokenField; ?><input type="hidden" name="zb_action" value="unarchive_bill"><input type="hidden" name="bill_id" value="<?php echo (int)$b['bill_id']; ?>"><input type="hidden" name="bill_filter" value="<?php echo zb_e($zbBillFilter); ?>"><button type="submit">Unarchive</button></form><?php elseif (($b['status']??'')==='paid'): ?><form method="post" style="display:inline"><?php echo $tokenField; ?><input type="hidden" name="zb_action" value="archive_bill"><input type="hidden" name="bill_id" value="<?php echo (int)$b['bill_id']; ?>"><input type="hidden" name="bill_filter" value="<?php echo zb_e($zbBillFilter); ?>"><button type="submit">Archive</button></form><?php endif; ?></td></tr><?php endforeach; ?>
+</table>
+<?php if ($zbBillPages>1): ?><p><?php if ($zbBillPage>1): ?><a href="<?php echo zb_url('bills','bill_filter='.$zbBillFilter.'&bill_page='.($zbBillPage-1)); ?>">&laquo; Previous</a> <?php endif; ?>
+<?php for($zbPg=1;$zbPg<=$zbBillPages;$zbPg++): ?><?php if ($zbPg===$zbBillPage): ?><strong><?php echo $zbPg; ?></strong> <?php else: ?><a href="<?php echo zb_url('bills','bill_filter='.$zbBillFilter.'&bill_page='.$zbPg); ?>"><?php echo $zbPg; ?></a> <?php endif; ?><?php endfor; ?>
+<?php if ($zbBillPage<$zbBillPages): ?><a href="<?php echo zb_url('bills','bill_filter='.$zbBillFilter.'&bill_page='.($zbBillPage+1)); ?>">Next &raquo;</a><?php endif; ?></p><?php endif; ?>
+</div>
 
 <?php elseif ($view==='pay'): $open=ZenxChecksManager::openBills(); $runToken=bin2hex(random_bytes(8)); ?>
 <div class="zb-card"><h2>Pay bills — print a check, or record a payment already made</h2>

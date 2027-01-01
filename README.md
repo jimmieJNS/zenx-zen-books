@@ -53,9 +53,9 @@ Support: https://www.zen-cart.com/threads/207572
 ## Installation
 
 1. Back up your store files and database.
-2. Unzip the download. It contains one folder: `ZenxChecks/v1.2.7/`.
+2. Unzip the download. It contains one folder: `ZenxChecks/v1.2.8/`.
 3. Copy that folder so the store contains:
-   `zc_plugins/ZenxChecks/v1.2.7/manifest.php`
+   `zc_plugins/ZenxChecks/v1.2.8/manifest.php`
    (Do not copy a repository root as the plugin folder, and do not
    rename `ZenxChecks`.)
 4. In Zen Cart admin go to **Modules > Plugin Manager**, find **zenX Zen Books**,
@@ -249,3 +249,7 @@ correctly on checks either way.
 ## v1.2.7 (2026-12-30)
 
 - Direct-access guards: opening a plugin PHP file by its web address now shows "Illegal Access" instead of a server error.
+
+## v1.2.8 (2026-12-31)
+
+- Bills list filter tabs: **Open** (default — open and partially paid, soonest due first), **Paid**, **Archived** and **All**, each with its count, 25 bills per page with page links. Paid bills gain an **Archive** button (and **Archive all paid** on the Paid tab) to clear them off the working list; Archived bills can be **Unarchived**. Archiving is display only: status, amounts and payments do not change, nothing is deleted, and reports/exports still include archived bills. Only a paid bill can be archived, and if a payment on an archived bill is voided the bill reopens and unarchives itself. Adds two columns to the bills table (`archived`, `archived_at`) via the Plugin Manager upgrade; no bill data is changed by upgrading.

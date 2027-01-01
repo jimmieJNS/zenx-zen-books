@@ -190,7 +190,7 @@ class ZenxChecksManager
         $t = [
         "CREATE TABLE IF NOT EXISTS zenx_checks_bank_accounts (account_id INT AUTO_INCREMENT PRIMARY KEY, name VARCHAR(100) NOT NULL, bank_name VARCHAR(100) DEFAULT '', account_type VARCHAR(20) NOT NULL DEFAULT 'bank', account_last4 VARCHAR(4) DEFAULT '', opening_balance_cents BIGINT NOT NULL DEFAULT 0, opening_date DATE NULL, next_check_number INT NOT NULL DEFAULT 1001, check_stock_format VARCHAR(30) NOT NULL DEFAULT 'voucher', align_x INT NOT NULL DEFAULT 0, align_y INT NOT NULL DEFAULT 0, active TINYINT NOT NULL DEFAULT 1, sort_order INT NOT NULL DEFAULT 0, date_added DATETIME NULL) ENGINE=MyISAM DEFAULT CHARSET=utf8mb4",
         "CREATE TABLE IF NOT EXISTS zenx_checks_vendors (vendor_id INT AUTO_INCREMENT PRIMARY KEY, name VARCHAR(150) NOT NULL, remit_name VARCHAR(150) DEFAULT '', address1 VARCHAR(150) DEFAULT '', address2 VARCHAR(150) DEFAULT '', city VARCHAR(100) DEFAULT '', state VARCHAR(50) DEFAULT '', postcode VARCHAR(20) DEFAULT '', country VARCHAR(100) DEFAULT 'United States', phone VARCHAR(50) DEFAULT '', email VARCHAR(150) DEFAULT '', account_number VARCHAR(100) DEFAULT '', default_terms_days INT NOT NULL DEFAULT 30, credit_limit_cents BIGINT NOT NULL DEFAULT 0, default_category VARCHAR(100) DEFAULT '', payee_type VARCHAR(20) NOT NULL DEFAULT 'vendor', is_1099 TINYINT NOT NULL DEFAULT 0, tax_id_last4 VARCHAR(4) DEFAULT '', manufacturers_id INT NULL, notes TEXT, active TINYINT NOT NULL DEFAULT 1, date_added DATETIME NULL, last_modified DATETIME NULL, KEY idx_name (name)) ENGINE=MyISAM DEFAULT CHARSET=utf8mb4",
-        "CREATE TABLE IF NOT EXISTS zenx_checks_bills (bill_id INT AUTO_INCREMENT PRIMARY KEY, vendor_id INT NOT NULL, invoice_number VARCHAR(100) NOT NULL, bill_date DATE NOT NULL, due_date DATE NULL, amount_cents BIGINT NOT NULL, amount_paid_cents BIGINT NOT NULL DEFAULT 0, status VARCHAR(20) NOT NULL DEFAULT 'open', memo VARCHAR(255) DEFAULT '', entered_by_admin_id INT NOT NULL DEFAULT 0, date_added DATETIME NULL, last_modified DATETIME NULL, UNIQUE KEY uq_vendor_invoice (vendor_id, invoice_number), KEY idx_status_due (status, due_date)) ENGINE=MyISAM DEFAULT CHARSET=utf8mb4",
+        "CREATE TABLE IF NOT EXISTS zenx_checks_bills (bill_id INT AUTO_INCREMENT PRIMARY KEY, vendor_id INT NOT NULL, invoice_number VARCHAR(100) NOT NULL, bill_date DATE NOT NULL, due_date DATE NULL, amount_cents BIGINT NOT NULL, amount_paid_cents BIGINT NOT NULL DEFAULT 0, status VARCHAR(20) NOT NULL DEFAULT 'open', archived TINYINT NOT NULL DEFAULT 0, archived_at DATETIME NULL, memo VARCHAR(255) DEFAULT '', entered_by_admin_id INT NOT NULL DEFAULT 0, date_added DATETIME NULL, last_modified DATETIME NULL, UNIQUE KEY uq_vendor_invoice (vendor_id, invoice_number), KEY idx_status_due (status, due_date)) ENGINE=MyISAM DEFAULT CHARSET=utf8mb4",
         "CREATE TABLE IF NOT EXISTS zenx_checks_bill_lines (line_id INT AUTO_INCREMENT PRIMARY KEY, bill_id INT NOT NULL, description VARCHAR(255) DEFAULT '', category VARCHAR(100) DEFAULT '', amount_cents BIGINT NOT NULL DEFAULT 0, KEY idx_bill (bill_id)) ENGINE=MyISAM DEFAULT CHARSET=utf8mb4",
         "CREATE TABLE IF NOT EXISTS zenx_checks_bill_files (file_id INT AUTO_INCREMENT PRIMARY KEY, bill_id INT NOT NULL, original_filename VARCHAR(255) NOT NULL, stored_filename VARCHAR(255) NOT NULL, mime_type VARCHAR(100) DEFAULT '', file_size INT NOT NULL DEFAULT 0, sha256 VARCHAR(64) DEFAULT '', uploaded_by INT NOT NULL DEFAULT 0, uploaded_at DATETIME NULL, KEY idx_bill (bill_id)) ENGINE=MyISAM DEFAULT CHARSET=utf8mb4",
         "CREATE TABLE IF NOT EXISTS zenx_checks_payments (payment_id INT AUTO_INCREMENT PRIMARY KEY, account_id INT NOT NULL, vendor_id INT NOT NULL, payment_date DATE NOT NULL, method VARCHAR(20) NOT NULL DEFAULT 'check', check_number INT NULL, amount_cents BIGINT NOT NULL, memo VARCHAR(255) DEFAULT '', status VARCHAR(20) NOT NULL DEFAULT 'printed', cleared_date DATE NULL, reconciliation_id INT NULL, void_reason VARCHAR(255) DEFAULT '', voided_by INT NULL, voided_at DATETIME NULL, replaces_payment_id INT NULL, run_token VARCHAR(64) DEFAULT '', created_by_admin_id INT NOT NULL DEFAULT 0, date_added DATETIME NULL, UNIQUE KEY uq_account_check (account_id, check_number), KEY idx_vendor (vendor_id), KEY idx_run (run_token)) ENGINE=MyISAM DEFAULT CHARSET=utf8mb4",
@@ -230,6 +230,8 @@ class ZenxChecksManager
           ['zenx_checks_statement_lines','account_id',"INT NOT NULL DEFAULT 0"],
           ['zenx_checks_vendors','credit_limit_cents',"BIGINT NOT NULL DEFAULT 0"],
           ['zenx_checks_vendors','payee_type',"VARCHAR(20) NOT NULL DEFAULT 'vendor'"],
+          ['zenx_checks_bills','archived',"TINYINT NOT NULL DEFAULT 0"],
+          ['zenx_checks_bills','archived_at',"DATETIME NULL"],
         ];
         if (!self::columnExists('zenx_checks_bank_accounts','account_type')) self::q("ALTER TABLE zenx_checks_bank_accounts ADD COLUMN account_type VARCHAR(20) NOT NULL DEFAULT 'bank' AFTER bank_name");
         foreach ($adds as [$tbl,$col,$def]) {
@@ -760,6 +762,56 @@ class ZenxChecksManager
         $w = $status ? "WHERE b.status='".self::esc($status)."'" : '';
         return self::rows("SELECT b.*, v.name AS vendor_name, (b.amount_cents-b.amount_paid_cents) AS balance_cents FROM zenx_checks_bills b JOIN zenx_checks_vendors v ON v.vendor_id=b.vendor_id $w ORDER BY b.due_date, b.bill_id");
     }
+    /** Bills list filter tabs (v1.2.8): open (default) / paid / archived / all.
+     *  Archived is a display flag on a PAID bill only — archiving never
+     *  changes status, amounts or payments, and reports/exports still
+     *  include archived bills. Returns [rows, total, counts]. Works
+     *  before the Plugin Manager upgrade adds the column (archived=0). */
+    public static function billsFiltered(string $filter='open', int $page=1, int $perPage=25): array {
+        if (!in_array($filter,['open','paid','archived','all'],true)) $filter='open';
+        $perPage=max(1,min(200,$perPage)); $page=max(1,$page);
+        $has=self::columnExists('zenx_checks_bills','archived');
+        $arch=$has?'b.archived':'0';
+        $where=['open'=>"b.status IN ('open','partial') AND $arch=0",
+                'paid'=>"b.status='paid' AND $arch=0",
+                'archived'=>"$arch=1",
+                'all'=>'1=1'][$filter];
+        $counts=['open'=>0,'paid'=>0,'archived'=>0,'all'=>0];
+        $archC=$has?'archived':'0';
+        $r=self::one("SELECT SUM(status IN ('open','partial') AND $archC=0) AS n_open, SUM(status='paid' AND $archC=0) AS n_paid, SUM($archC=1) AS n_archived, COUNT(*) AS n_all FROM zenx_checks_bills");
+        if ($r) { $counts=['open'=>(int)$r['n_open'],'paid'=>(int)$r['n_paid'],'archived'=>(int)$r['n_archived'],'all'=>(int)$r['n_all']]; }
+        $total=$counts[$filter];
+        $pages=max(1,(int)ceil($total/$perPage)); if ($page>$pages) $page=$pages;
+        $off=($page-1)*$perPage;
+        $order=$filter==='open' ? 'b.due_date, b.bill_id' : 'b.bill_date DESC, b.bill_id DESC';
+        $rows=self::rows("SELECT b.*, v.name AS vendor_name, (b.amount_cents-b.amount_paid_cents) AS balance_cents".($has?'':', 0 AS archived, NULL AS archived_at')." FROM zenx_checks_bills b JOIN zenx_checks_vendors v ON v.vendor_id=b.vendor_id WHERE $where ORDER BY $order LIMIT $perPage OFFSET $off");
+        return [$rows,$total,$counts,$page,$pages];
+    }
+    /** Archive/unarchive a bill. Only a paid bill can be archived, so an
+     *  open balance can never be hidden. Returns error string or ''. */
+    public static function archiveBill(int $billId, bool $archive): string {
+        if (!self::columnExists('zenx_checks_bills','archived'))
+            return 'Archiving needs the v1.2.8 database upgrade first: Admin > Plugins > Plugin Manager > zenX Zen Books > Upgrade, then try again. Nothing was changed.';
+        $b=self::bill($billId);
+        if (!$b) return 'Bill not found — nothing was changed.';
+        if ($archive && ($b['status']??'')!=='paid')
+            return 'Only a paid bill can be archived. Bill #'.$billId.' is '.($b['status']??'').' — pay it first, then archive it. Nothing was changed.';
+        if ($archive && !empty($b['archived'])) return 'Bill #'.$billId.' is already archived.';
+        if (!$archive && empty($b['archived'])) return 'Bill #'.$billId.' is not archived.';
+        self::q("UPDATE zenx_checks_bills SET archived=".($archive?1:0).", archived_at=".($archive?'NOW()':'NULL')." WHERE bill_id=$billId");
+        self::audit($archive?'bill_archive':'bill_unarchive','bill',$billId,['vendor_id'=>(int)$b['vendor_id'],'invoice'=>$b['invoice_number'],'status'=>$b['status']]);
+        return '';
+    }
+    /** Archive every paid, not-yet-archived bill at once. Returns [count,error]. */
+    public static function archiveAllPaidBills(): array {
+        if (!self::columnExists('zenx_checks_bills','archived'))
+            return [0,'Archiving needs the v1.2.8 database upgrade first: Admin > Plugins > Plugin Manager > zenX Zen Books > Upgrade, then try again. Nothing was changed.'];
+        $r=self::one("SELECT COUNT(*) AS n FROM zenx_checks_bills WHERE status='paid' AND archived=0");
+        $n=(int)($r['n']??0);
+        if ($n>0) self::q("UPDATE zenx_checks_bills SET archived=1, archived_at=NOW() WHERE status='paid' AND archived=0");
+        self::audit('bill_archive_all_paid','bill',0,['count'=>$n]);
+        return [$n,''];
+    }
     public static function openBills(): array { return self::rows("SELECT b.*, v.name AS vendor_name, v.account_number, v.credit_limit_cents, v.default_terms_days, v.payee_type, (b.amount_cents-b.amount_paid_cents) AS balance_cents FROM zenx_checks_bills b JOIN zenx_checks_vendors v ON v.vendor_id=b.vendor_id WHERE b.status IN ('open','partial') ORDER BY v.payee_type, v.name, b.due_date, b.bill_id"); }
     public static function bill(int $id) { return self::one("SELECT b.*, v.name AS vendor_name FROM zenx_checks_bills b JOIN zenx_checks_vendors v ON v.vendor_id=b.vendor_id WHERE b.bill_id=$id"); }
     /** Returns [bill_id, error] */
@@ -819,7 +871,8 @@ class ZenxChecksManager
         $status = ($paid>=$amt && $amt>0) || ($amt<0 && $paid<=$amt) ? 'paid' : ($paid!==0 ? 'partial' : 'open');
         // credit fully applied: allocations negative summing to amount
         if ($amt<0 && $paid===$amt) $status='paid';
-        self::q("UPDATE zenx_checks_bills SET amount_paid_cents=$paid, status='$status', last_modified=NOW() WHERE bill_id=$billId");
+        $unarch=($status!=='paid' && self::columnExists('zenx_checks_bills','archived')) ? ', archived=0, archived_at=NULL' : '';
+        self::q("UPDATE zenx_checks_bills SET amount_paid_cents=$paid, status='$status'$unarch, last_modified=NOW() WHERE bill_id=$billId");
     }
 
     /**
